@@ -1,0 +1,10 @@
+# Local credentials — never commit (copy secrets.h.example -> secrets.h)
+8x8_esp32/secrets.h
+
+# Local assistant working notes
+CLAUDE.md
+
+# Arduino / build artifacts
+build/
+*.bin
+*.elf
