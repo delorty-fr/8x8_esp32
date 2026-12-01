@@ -81,6 +81,23 @@ const resolveIconRefName = (iconRef) => {
   }
 }
 
+// "Off" is stored in 8x8_config as {"power":"off"} (vs {"iconRef":name}). Detect it so the
+// device/browser get a blank frame instead of resolving a (non-existent) icon name.
+const isPoweredOff = (storedRef) => {
+  if (storedRef == null) return false;
+  try {
+    const parsed = JSON.parse(storedRef);
+    return !!(parsed && parsed.power === 'off');
+  } catch (e) {
+    return false;
+  }
+}
+
+// A single all-off 8x8 frame ([0,0,0,0] renders black — see pixelToHex). Served while the panel
+// is switched off: the ESP re-downloads on the ref change and plays this one black frame.
+const OFF_FRAME = Array.from({ length: 8 }, () => Array.from({ length: 8 }, () => [0, 0, 0, 0]));
+const OFF_ICON  = { name: '__off__', isAnimation: false, body: { icons: [OFF_FRAME], delays: [100] } };
+
 const updateDisplayedIcon = async (icon) => {
   const params = {
     TableName: DISPLAY_CONFIG_REF_TABLE_NAME,
@@ -112,6 +129,26 @@ exports.handler = async (event, context) => {
       switch (event.httpMethod) {
         case 'POST':
           const requestBody = JSON.parse(event.body);
+
+          // Remote power off/on. The current icon name is remembered here (in 8x8_config), so a
+          // client can switch the panel on without knowing the last icon.
+          if (requestBody?.power === 'off') {
+            // Preserve the currently-displayed icon name inside the off state, then blank out
+            // (the GET paths below serve a blank frame while power === 'off').
+            const name = resolveIconRefName(await getConfigValue('iconRef'))
+            await updateDisplayedIcon(JSON.stringify({ power: 'off', iconRef: name }))
+            break;
+          }
+          if (requestBody?.power === 'on') {
+            // Restore the remembered icon with power back on. The device re-downloads it on its
+            // next poll (ref string changes from the off sentinel back to the on icon ref).
+            const name = resolveIconRefName(await getConfigValue('iconRef'))
+            if (name != null) {
+              await updateDisplayedIcon(JSON.stringify({ power: 'on', iconRef: name }))
+            }
+            break;
+          }
+
           if (requestBody?.iconRef == null || requestBody.iconRef.length > 100) {
             return {
               statusCode: 400,
@@ -131,7 +168,11 @@ exports.handler = async (event, context) => {
             };
           }
 
-          await updateDisplayedIcon(JSON.stringify({ iconRef: refName }))
+          // Update the remembered icon but KEEP the current power state: pushing a new image
+          // while the panel is off must not switch it on (it just changes what will show when it
+          // is next turned on). The config always carries an explicit power state.
+          const currentlyOff = isPoweredOff(await getConfigValue('iconRef'))
+          await updateDisplayedIcon(JSON.stringify({ power: currentlyOff ? 'off' : 'on', iconRef: refName }))
 
           break;
 
@@ -147,14 +188,27 @@ exports.handler = async (event, context) => {
             }
             body = JSON.stringify(iconItem)
           } else if (qs.current != null) {
-            // Resolve the current iconRef name, then return its icon.
+            // Resolve the current icon.
             //   ?current=esp -> compact hex payload (device); otherwise -> raw JSON (browser).
-            const name = resolveIconRefName(await getConfigValue('iconRef'))
+            const storedRef = await getConfigValue('iconRef')
+            const off = isPoweredOff(storedRef)
+            const name = resolveIconRefName(storedRef)
             const iconItem = name != null ? await getIcon(name) : null
-            if (iconItem == null) {
-              return { statusCode: 404, body: JSON.stringify({ message: `Current icon not found: ${name}` }), headers };
+
+            if (qs.current === 'esp') {
+              // Device: blank frame while off (physical panel goes dark), else the real icon.
+              if (off) { body = toEspPayload(OFF_ICON); break; }
+              if (iconItem == null) {
+                return { statusCode: 404, body: JSON.stringify({ message: `Current icon not found: ${name}` }), headers };
+              }
+              body = toEspPayload(iconItem)
+            } else {
+              // Browser: always return the real icon so the UI can show it (dimmed/frozen when
+              // off); `poweredOff` tells the UI which treatment to apply. Fall back to the blank
+              // icon only if there's nothing to resolve.
+              const icon = iconItem != null ? iconItem : OFF_ICON
+              body = JSON.stringify({ ...icon, poweredOff: off })
             }
-            body = (qs.current === 'esp') ? toEspPayload(iconItem) : JSON.stringify(iconItem)
           } else {
             // Browser/default: return the stored config value (the icon name/ref).
             body = await getConfigValue('iconRef')
