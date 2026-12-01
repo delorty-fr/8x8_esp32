@@ -116,10 +116,22 @@ exports.handler = async (event, context) => {
             return {
               statusCode: 400,
               body: JSON.stringify({ message: 'Invalid request. ' + requestBody }),
+              headers,
             };
           }
 
-          await updateDisplayedIcon(event.body)
+          // Trim stray whitespace and verify the icon actually exists before storing the ref,
+          // so a picker selection that isn't in 8x8_icons can't set a "ghost" current icon.
+          const refName = String(requestBody.iconRef).trim();
+          if ((await getIcon(refName)) == null) {
+            return {
+              statusCode: 404,
+              body: JSON.stringify({ message: `Icon not found: ${refName}` }),
+              headers,
+            };
+          }
+
+          await updateDisplayedIcon(JSON.stringify({ iconRef: refName }))
 
           break;
 
