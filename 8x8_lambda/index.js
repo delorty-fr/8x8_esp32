@@ -37,13 +37,18 @@ const ESP_FRAME_CAP = 120;  // max frames sent to the device (matches firmware M
 
 // --- Compact device payload (RGBA floats -> hex, serpentine applied, delays included) ---------
 const floatToByteHex = (c) => {
-  const v = Math.max(0, Math.min(255, Math.floor(c * 255)));
+  // Round to nearest (matches the "rrggbb" storage format + the MM renderer); off by <=1/255.
+  const v = Math.max(0, Math.min(255, Math.round(c * 255)));
   const h = v.toString(16);
   return h.length === 1 ? '0' + h : h;
 };
-const pixelToHex = (px) => (px && px[3] <= 0)
-  ? '000000'
-  : floatToByteHex(px[0]) + floatToByteHex(px[1]) + floatToByteHex(px[2]);
+// A stored pixel is either the optimized "rrggbb" hex string (off pixel = null), or a legacy
+// [r,g,b,a] float quad 0..1 (off = alpha <= 0). Normalise both to a 6-char hex token.
+const pixelToHex = (px) => {
+  if (typeof px === 'string') return px;           // optimized storage: already "rrggbb"
+  if (px == null || px[3] <= 0) return '000000';   // off pixel (null, or legacy alpha<=0)
+  return floatToByteHex(px[0]) + floatToByteHex(px[1]) + floatToByteHex(px[2]);
+};
 
 // One 8x8 RGBA frame -> 64 space-separated hex tokens in physical LED order. Even rows are
 // reversed to match the serpentine wiring (the device fills LEDs linearly, no mapping needed).
