@@ -14,6 +14,7 @@
 #define WIFI_STATUS_LED 0   // pixel index: WiFi connection status
 #define AWS_STATUS_LED  1   // pixel index: AWS/Lambda fetch status
 
+#define MAX_POWER_MA     200    // default LED power budget (mA @ 5V); brightness overrides it per-fetch
 #define MAX_FRAMES       120    // hard cap on animation frames (matches Lambda ESP_FRAME_CAP)
                                 // storage = MAX_FRAMES * 192 B; competes with TLS heap at fetch time
 #define DEFAULT_FRAME_MS 100    // per-frame delay when the icon has none
@@ -96,13 +97,23 @@ void animationTask(void* param) {
 // Parse the compact device payload by STREAMING it line-by-line, so memory stays bounded
 // regardless of frame count (peak ≈ one ~520-byte line buffer + the decoded frame storage).
 // The serpentine mapping is applied server-side, so LEDs fill linearly. Format:
-//   <nFrames>\n<delay0,delay1,...>\n<64 hex tokens>\n<64 hex tokens>\n...
+//   <maxMilliamps>\n<nFrames>\n<delay0,delay1,...>\n<64 hex tokens>\n<64 hex tokens>\n...
 // Returns true on success.
 bool parseIconStream(Stream& s) {
   s.setTimeout(5000);                 // wait up to 5s per line (slow TLS bursts)
   char lineBuf[600];                  // a 64-token hex line is ~511 bytes
 
   int len = s.readBytesUntil('\n', lineBuf, sizeof(lineBuf) - 1);
+  lineBuf[len] = '\0';
+  int mA = atoi(lineBuf);             // brightness = max LED power budget in mA (server-resolved).
+  if (mA < 1) mA = MAX_POWER_MA;      // tolerate a missing/odd header -> default safe budget.
+  if (mA > MAX_POWER_MA) mA = MAX_POWER_MA;   // safety ceiling, never exceed the USB budget.
+  // Dim via the power limiter, NOT setBrightness: on a 64-LED panel the power cap always dominates
+  // and cancels setBrightness out. A smaller budget => FastLED scales the whole panel down at show().
+  // "Off" arrives as a blank (all-black) frame from the server, so 0 mA is not a case here.
+  FastLED.setMaxPowerInVoltsAndMilliamps(5, mA);   // applied by the animation task at the next show()
+
+  len = s.readBytesUntil('\n', lineBuf, sizeof(lineBuf) - 1);
   lineBuf[len] = '\0';
   int n = atoi(lineBuf);              // frame count
   if (n <= 0) return false;
@@ -228,7 +239,7 @@ void setup() {
 
   // Init LEDs first so we can show a visible boot indicator.
   FastLED.addLeds<WS2812B, WORD_LEDS_PIN, GRB>(_leds, NUM_LEDS);
-  FastLED.setMaxPowerInVoltsAndMilliamps(5, 200);
+  FastLED.setMaxPowerInVoltsAndMilliamps(5, MAX_POWER_MA);   // default until the first fetch sets the level
 
   // Visible reboot indicator: blank -> blue flash -> blank. WS2812B latch their
   // last color across a reset, so without this a reboot looks like nothing changed.

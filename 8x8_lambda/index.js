@@ -13,7 +13,10 @@ const getConfigValue = async (configProp) => {
     TableName : DISPLAY_CONFIG_REF_TABLE_NAME,
     Key: {
       prop: configProp
-    }
+    },
+    // Strongly consistent so a read right after a write (e.g. the UI's readback following a
+    // brightness/power change) never returns a stale value from an eventually-consistent replica.
+    ConsistentRead: true
   }
   let data = await dynamo.get(params).promise()
 
@@ -34,6 +37,31 @@ const getIcon = async (name) => {
 }
 
 const ESP_FRAME_CAP = 120;  // max frames sent to the device (matches firmware MAX_FRAMES)
+
+// --- Brightness (3 cloud-controlled levels) ---------------------------------------------------
+// Levels 1/2/3 are what the UI and config store; the device sees the final value = the max LED
+// power budget in MILLIAMPS. On/off is a separate state (see isPoweredOff); brightness persists
+// across power toggles. We dim via FastLED's power limiter (setMaxPowerInVoltsAndMilliamps), NOT
+// setBrightness: on a 64-LED panel the power cap always dominates and cancels setBrightness out
+// (effective = budget/K, independent of the brightness arg). Values stay <= the proven-safe 200 mA.
+const BRIGHTNESS_LEVELS        = { 1: 40, 2: 100, 3: 200 };   // max milliamps at 5V
+const DEFAULT_BRIGHTNESS_LEVEL = 3;   // missing brightness -> brightest (backward compatible)
+
+// Read the stored level (1..3) from the config blob, defaulting to full brightness.
+const resolveBrightnessLevel = (storedRef) => {
+  if (storedRef != null) {
+    try {
+      const parsed = JSON.parse(storedRef);
+      const lvl = parsed ? parseInt(parsed.brightness, 10) : NaN;
+      if (lvl >= 1 && lvl <= 3) return lvl;
+    } catch (e) { /* bare name or malformed -> default */ }
+  }
+  return DEFAULT_BRIGHTNESS_LEVEL;
+};
+const levelToMilliamps = (level) => {
+  const mA = BRIGHTNESS_LEVELS[level];
+  return mA == null ? BRIGHTNESS_LEVELS[DEFAULT_BRIGHTNESS_LEVEL] : mA;
+};
 
 // --- Compact device payload (RGBA floats -> hex, serpentine applied, delays included) ---------
 const floatToByteHex = (c) => {
@@ -61,8 +89,10 @@ const frameToHex = (frame) => {
   return tokens.join(' ');
 };
 
-// Icon object -> "<n>\n<delaysCSV>\n<frame0 hex>\n<frame1 hex>...". Truncated to ESP_FRAME_CAP.
-const toEspPayload = (icon) => {
+// Icon object -> "<maxMilliamps>\n<n>\n<delaysCSV>\n<frame0 hex>\n<frame1 hex>...".
+// Truncated to ESP_FRAME_CAP. The device reads the leading brightness line (a mA power budget)
+// and applies it via FastLED.setMaxPowerInVoltsAndMilliamps before decoding frames.
+const toEspPayload = (icon, maxMilliamps) => {
   const icons  = (icon && icon.body && icon.body.icons)  || [];
   const delays = (icon && icon.body && icon.body.delays) || [];
   const n = Math.min(icons.length, ESP_FRAME_CAP);
@@ -72,7 +102,7 @@ const toEspPayload = (icon) => {
     frames.push(frameToHex(icons[f]));
     outDelays.push((delays[f] != null && delays[f] > 0) ? delays[f] : 100);
   }
-  return `${n}\n${outDelays.join(',')}\n${frames.join('\n')}`;
+  return `${maxMilliamps}\n${n}\n${outDelays.join(',')}\n${frames.join('\n')}`;
 };
 
 // The current iconRef may be stored as a bare name ("head") or as JSON like {"iconRef":"head"}.
@@ -86,8 +116,8 @@ const resolveIconRefName = (iconRef) => {
   }
 }
 
-// "Off" is stored in 8x8_config as {"power":"off"} (vs {"iconRef":name}). Detect it so the
-// device/browser get a blank frame instead of resolving a (non-existent) icon name.
+// "Off" is stored in 8x8_config as {"power":"off", ...} (brightness is preserved alongside). Detect
+// it so the device/browser get a blank frame instead of the lit icon.
 const isPoweredOff = (storedRef) => {
   if (storedRef == null) return false;
   try {
@@ -98,8 +128,8 @@ const isPoweredOff = (storedRef) => {
   }
 }
 
-// A single all-off 8x8 frame ([0,0,0,0] renders black — see pixelToHex). Served while the panel
-// is switched off: the ESP re-downloads on the ref change and plays this one black frame.
+// A single all-off 8x8 frame ([0,0,0,0] renders black — see pixelToHex). Served while the panel is
+// switched off: the ESP re-downloads on the ref change and plays this one black frame.
 const OFF_FRAME = Array.from({ length: 8 }, () => Array.from({ length: 8 }, () => [0, 0, 0, 0]));
 const OFF_ICON  = { name: '__off__', isAnimation: false, body: { icons: [OFF_FRAME], delays: [100] } };
 
@@ -135,21 +165,33 @@ exports.handler = async (event, context) => {
         case 'POST':
           const requestBody = JSON.parse(event.body);
 
-          // Remote power off/on. The current icon name is remembered here (in 8x8_config), so a
-          // client can switch the panel on without knowing the last icon.
+          // Remote brightness level (1..3). Keep the current power + icon; just change the level.
+          // The device re-downloads on its next poll (the config blob string changes) and applies
+          // the new mA budget that rides along in the esp payload.
+          if (requestBody?.brightness != null) {
+            let level = parseInt(requestBody.brightness, 10);
+            if (isNaN(level)) level = DEFAULT_BRIGHTNESS_LEVEL;
+            level = Math.min(3, Math.max(1, level));
+            const stored = await getConfigValue('iconRef')
+            const name = resolveIconRefName(stored)
+            const off  = isPoweredOff(stored)
+            await updateDisplayedIcon(JSON.stringify({ power: off ? 'off' : 'on', iconRef: name, brightness: level }))
+            break;
+          }
+
+          // Remote power off/on. The current icon name + brightness are remembered here, so a
+          // client can switch the panel on without knowing them (the last brightness is restored).
           if (requestBody?.power === 'off') {
-            // Preserve the currently-displayed icon name inside the off state, then blank out
-            // (the GET paths below serve a blank frame while power === 'off').
-            const name = resolveIconRefName(await getConfigValue('iconRef'))
-            await updateDisplayedIcon(JSON.stringify({ power: 'off', iconRef: name }))
+            const stored = await getConfigValue('iconRef')
+            const name = resolveIconRefName(stored)
+            await updateDisplayedIcon(JSON.stringify({ power: 'off', iconRef: name, brightness: resolveBrightnessLevel(stored) }))
             break;
           }
           if (requestBody?.power === 'on') {
-            // Restore the remembered icon with power back on. The device re-downloads it on its
-            // next poll (ref string changes from the off sentinel back to the on icon ref).
-            const name = resolveIconRefName(await getConfigValue('iconRef'))
+            const stored = await getConfigValue('iconRef')
+            const name = resolveIconRefName(stored)
             if (name != null) {
-              await updateDisplayedIcon(JSON.stringify({ power: 'on', iconRef: name }))
+              await updateDisplayedIcon(JSON.stringify({ power: 'on', iconRef: name, brightness: resolveBrightnessLevel(stored) }))
             }
             break;
           }
@@ -173,11 +215,12 @@ exports.handler = async (event, context) => {
             };
           }
 
-          // Update the remembered icon but KEEP the current power state: pushing a new image
-          // while the panel is off must not switch it on (it just changes what will show when it
-          // is next turned on). The config always carries an explicit power state.
-          const currentlyOff = isPoweredOff(await getConfigValue('iconRef'))
-          await updateDisplayedIcon(JSON.stringify({ power: currentlyOff ? 'off' : 'on', iconRef: refName }))
+          // Update the remembered icon but KEEP the current power state + brightness: pushing a new
+          // image while the panel is off must not switch it on (it just changes what will show when
+          // it is next turned on).
+          const currentStored = await getConfigValue('iconRef')
+          const currentlyOff = isPoweredOff(currentStored)
+          await updateDisplayedIcon(JSON.stringify({ power: currentlyOff ? 'off' : 'on', iconRef: refName, brightness: resolveBrightnessLevel(currentStored) }))
 
           break;
 
@@ -198,21 +241,24 @@ exports.handler = async (event, context) => {
             const storedRef = await getConfigValue('iconRef')
             const off = isPoweredOff(storedRef)
             const name = resolveIconRefName(storedRef)
+            const level = resolveBrightnessLevel(storedRef)
             const iconItem = name != null ? await getIcon(name) : null
 
             if (qs.current === 'esp') {
               // Device: blank frame while off (physical panel goes dark), else the real icon.
-              if (off) { body = toEspPayload(OFF_ICON); break; }
+              // The resolved power budget (mA) rides along as the payload's leading line.
+              const mA = levelToMilliamps(level)
+              if (off) { body = toEspPayload(OFF_ICON, mA); break; }
               if (iconItem == null) {
                 return { statusCode: 404, body: JSON.stringify({ message: `Current icon not found: ${name}` }), headers };
               }
-              body = toEspPayload(iconItem)
+              body = toEspPayload(iconItem, mA)
             } else {
               // Browser: always return the real icon so the UI can show it (dimmed/frozen when
-              // off); `poweredOff` tells the UI which treatment to apply. Fall back to the blank
-              // icon only if there's nothing to resolve.
+              // off); `poweredOff` tells the UI which treatment to apply, `brightness` reflects the
+              // active level. Fall back to the blank icon only if there's nothing to resolve.
               const icon = iconItem != null ? iconItem : OFF_ICON
-              body = JSON.stringify({ ...icon, poweredOff: off })
+              body = JSON.stringify({ ...icon, poweredOff: off, brightness: level })
             }
           } else {
             // Browser/default: return the stored config value (the icon name/ref).
