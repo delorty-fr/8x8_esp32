@@ -1,0 +1,23 @@
+# Cloudflare Pages config for the 8x8 web control app.
+# Static assets are built into public/ (npm run build); Pages Functions live in functions/.
+name = "esp-8x8-web"
+compatibility_date = "2024-11-01"
+pages_build_output_dir = "public"
+
+# D1 database holding the icon catalog (browse/search/pagination). Create it once with:
+#   npx wrangler d1 create esp_8x8
+# then paste the printed database_id below.
+[[d1_databases]]
+binding = "DB"
+database_name = "esp_8x8"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Secrets (NOT stored here) — set them with:
+#   npx wrangler pages secret put LAMBDA_URL
+#   npx wrangler pages secret put LAMBDA_API_KEY
+# LAMBDA_URL      = the API Gateway invoke URL for the 8x8 Lambda (no query string)
+# LAMBDA_API_KEY  = the x-api-key for that API Gateway
+#
+# For local dev, put them in .dev.vars (gitignored):
+#   LAMBDA_URL="https://xxxx.execute-api.us-west-2.amazonaws.com/prod/icon"
+#   LAMBDA_API_KEY="..."

@@ -1,0 +1,18 @@
+{
+  "name": "esp-8x8-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dedicated Cloudflare-hosted web interface for the 8x8 LED matrix (shares the 8x8-ui submodule with MMM-8x8).",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "import": "node scripts/import-icons.mjs",
+    "dev": "npm run build && wrangler pages dev public --compatibility-date=2024-11-01",
+    "deploy": "npm run build && wrangler pages deploy public",
+    "test": "node --test --experimental-sqlite test/*.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^3.80.0"
+  }
+}
