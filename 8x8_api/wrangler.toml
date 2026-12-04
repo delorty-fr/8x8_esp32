@@ -7,7 +7,7 @@ compatibility_date = "2024-11-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "esp_8x8"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "34e9f4f7-b082-422b-bad7-cd0eb37189cd"
 
 # Secret (NOT stored here) — the key clients send as the X-Api-Key header. Set it with:
 #   npx wrangler secret put API_KEY

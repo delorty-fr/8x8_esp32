@@ -1,23 +1,30 @@
-# Cloudflare Pages config for the 8x8 web control app.
-# Static assets are built into public/ (npm run build); Pages Functions live in functions/.
-name = "esp-8x8-web"
+# Cloudflare Worker for the 8x8 web control app.
+# Served as a Worker (not Pages) so it can be protected by Cloudflare Access via the "Workers"
+# application type — a raw *.pages.dev production URL can't be put behind Access. Static UI is
+# built into public/ (npm run build) and served by the ASSETS binding; /api/* -> worker/index.js.
+# Name "8x8" -> https://8x8.<account>.workers.dev
+name = "8x8"
+main = "worker/index.js"
 compatibility_date = "2024-11-01"
-pages_build_output_dir = "public"
 
-# D1 database holding the icon catalog (browse/search/pagination). Create it once with:
-#   npx wrangler d1 create esp_8x8
-# then paste the printed database_id below.
+# Static assets (the built UI). Requires a recent wrangler — deploy with `npx wrangler@latest`.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# D1 catalog (browse/search), same database as the 8x8-api Worker.
 [[d1_databases]]
 binding = "DB"
 database_name = "esp_8x8"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "34e9f4f7-b082-422b-bad7-cd0eb37189cd"
 
-# Secrets (NOT stored here) — set them with:
-#   npx wrangler pages secret put LAMBDA_URL
-#   npx wrangler pages secret put LAMBDA_API_KEY
-# LAMBDA_URL      = the API Gateway invoke URL for the 8x8 Lambda (no query string)
-# LAMBDA_API_KEY  = the x-api-key for that API Gateway
-#
-# For local dev, put them in .dev.vars (gitignored):
-#   LAMBDA_URL="https://xxxx.execute-api.us-west-2.amazonaws.com/prod/icon"
-#   LAMBDA_API_KEY="..."
+# Service binding to the live-state backend Worker. Internal Worker->Worker channel so the control
+# routes don't do a public fetch to another same-account Worker (which Cloudflare blocks, error 1042).
+[[services]]
+binding = "API"
+service = "8x8-api"
+
+# Secrets (NOT stored here) — the control routes proxy the 8x8-api Worker. Set with:
+#   npx wrangler secret put BACKEND_URL       (= https://8x8-api.<acct>.workers.dev)
+#   npx wrangler secret put BACKEND_API_KEY   (= the 8x8-api key)
+# For local dev, put them in .dev.vars (gitignored).

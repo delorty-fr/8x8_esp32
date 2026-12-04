@@ -1,106 +1,164 @@
-# 8x8_web — dedicated web control for the 8x8 LED matrix
+# 8x8_web — web control for the 8x8 LED matrix
 
-A standalone, mobile-first web app to operate the panel (browse/search/paginate icons, set the
-current icon, power on/off, brightness) — the same job as the MagicMirror `MMM-8x8` picker, but
-hosted on **Cloudflare Pages**, behind **Google login (Cloudflare Access)**.
+A standalone, mobile-first web app to operate the physical 8x8 RGB LED panel: **browse / search /
+paginate** the icon catalog, **set** the current icon, toggle **power**, and change **brightness** —
+the same job as the MagicMirror `MMM-8x8` picker, but hosted on **Cloudflare** and behind
+**Google login (Cloudflare Access)**.
 
-It reuses the **exact same UI** as the mirror via the shared [`8x8-ui`](https://github.com/delorty-fr/8x8-ui)
-submodule (`vendor/8x8-ui`); only the data/transport differs.
+## Architecture
 
-## How it works
+It's a **Cloudflare Worker** (`8x8`) that serves the UI as static assets and exposes a small `/api`:
+
+```mermaid
+flowchart LR
+  br["Browser"]
+  web["8x8 Worker (this folder)<br/>static UI + /api/*"]
+  d1[("D1 esp_8x8<br/>icon catalog")]
+  api["8x8-api Worker"]
+
+  br  -- "Cloudflare Access<br/>(Google SSO)" --> web
+  web -- "browse / search<br/>(direct)" --> d1
+  web -- "control<br/>(service binding)" --> api
+  api -- "read / write" --> d1
+```
+
+- **Browsing** reads the icon catalog from **Cloudflare D1** (`esp_8x8`) — fast pagination + name
+  search, one page per request.
+- **Live control** is forwarded to the **`8x8-api` Worker** (the backend that also serves the ESP32
+  device and the mirror) over an internal **service binding** — the API key stays server-side and
+  never reaches the browser.
+- **Auth** is entirely Cloudflare Access (Google) — there is no auth code in the app.
+- It's a Worker (not Pages) because a raw `*.pages.dev` production URL can't be placed behind Access;
+  a Worker can (Access "Workers" application type). The backend `8x8-api` Worker + D1 are set up in
+  [`../8x8_api/README.md`](../8x8_api/README.md).
+
+The UI itself is the shared `8x8-ui` vanilla-JS core, vendored
+as a git submodule at `vendor/8x8-ui` and also used by the MagicMirror module — one source of truth.
+
+## What's in this folder
 
 ```
-Browser ──(Cloudflare Access: Google)──▶ Pages (static public/) + Pages Functions (/api/*)
-                                               ├─ browse/search/paginate ◀─ D1 (icon catalog)
-                                               └─ current/set/power/brightness ◀─ AWS Lambda (proxy, adds X-Api-Key)
-```
-
-- **Browsing** runs off a **Cloudflare D1** copy of the icon catalog (fast pagination + name search;
-  no AWS load, no 47k-icon bulk download — one page per request).
-- **Live control** is proxied to the existing AWS Lambda; the `X-Api-Key` stays server-side (never in
-  the browser), which also sidesteps CORS.
-- **Auth** is 100% Cloudflare Access — no auth code in the app.
-
-## Layout
-
-```
-site/            authored static files (index.html + fetch adapter app.js)
+site/            authored static files: index.html + app.js (the fetch adapter that implements the 8x8-ui api)
+worker/index.js  Worker entry: serves static ASSETS and routes /api/* to the handlers below
+functions/api/   per-route handlers: categories, category-details, icons, search, current, set, power, brightness
+lib/common.js    shared helpers: JSON responses, D1 row→icon, pagination bounds, proxyBackend (→ 8x8-api)
 vendor/8x8-ui    shared UI submodule (renderer + view/flow + styles + fonts)
-functions/api/   Pages Functions: categories, category-details, icons, search, current, set, power, brightness
-lib/common.js    shared helpers (JSON, D1 row->icon, Lambda proxy)
-db/schema.sql    D1 schema
-scripts/         build.mjs (assemble public/), import-icons.mjs (catalog -> seed.sql)
-test/            node --test suites (Functions over node:sqlite + fetch-adapter)
-public/          build output served by Pages (gitignored)
+scripts/build.mjs       assembles everything into public/ (what the Worker serves) — no bundler
+test/            node --test suites (handlers over node:sqlite + fetch-adapter)  →  npm test
+wrangler.toml    Worker config: name "8x8", ASSETS, D1 binding (DB), service binding (API → 8x8-api)
+public/          build output served by the Worker (gitignored)
 ```
 
-## Prerequisites
+Bindings & secrets (on the `8x8` Worker):
 
-- Node 18+ and the Cloudflare `wrangler` CLI (installed as a devDependency).
-- The shared UI submodule checked out:  `git submodule update --init --recursive`
-- A Cloudflare account; `npx wrangler login` once.
+- `ASSETS` — the built static UI (`public/`).
+- `DB` — the `esp_8x8` D1 database (browse/search).
+- `API` — service binding to the `8x8-api` Worker (control routes).
+- `BACKEND_API_KEY` (secret) — the key sent as `X-Api-Key` to `8x8-api`.
+- `BACKEND_URL` (secret, optional) — public fallback target when the `API` binding isn't used (e.g. local dev).
 
-## Local development
+## Install
+
+Prerequisites: Node 18+, a Cloudflare account, and a recent wrangler (use `npx wrangler@latest`).
 
 ```bash
+cd 8x8_esp32/8x8_web
 npm install
-git submodule update --init --recursive
-
-# 1. Build static assets into public/
-npm run build
-
-# 2. Create a LOCAL D1 and load schema + a small catalog subset
-npx wrangler d1 create esp_8x8                 # paste database_id into wrangler.toml
-npx wrangler d1 execute esp_8x8 --local --file=db/schema.sql
-npm run import -- --per-category 50            # writes db/seed.sql (balanced dev subset)
-npx wrangler d1 execute esp_8x8 --local --file=db/seed.sql
-
-# 3. Point the Lambda proxy at your API Gateway (local only) — create .dev.vars:
-#    LAMBDA_URL="https://<id>.execute-api.us-west-2.amazonaws.com/<stage>/<res>"
-#    LAMBDA_API_KEY="<x-api-key>"
-
-# 4. Run it (builds + serves Functions + local D1)
-npm run dev
+git submodule update --init --recursive     # pulls vendor/8x8-ui
+npm test                                     # optional: runs the handler + adapter suites locally
 ```
 
-`npm test` runs the Function + adapter suites headlessly (no Cloudflare needed).
+Local run (no deploy): put the backend details in a gitignored `.dev.vars`, then `npm run dev`:
+
+```bash
+printf 'BACKEND_URL="https://8x8-api.<your_subdomain>.workers.dev"\nBACKEND_API_KEY="<key>"\n' > .dev.vars
+npm run dev                                  # wrangler dev: local Worker serving public/ + /api/*
+```
 
 ## Deploy
 
+The backend must exist first: the **`esp_8x8` D1** database (seeded with the icon catalog) and the
+**`8x8-api` Worker** — see [`../8x8_api/README.md`](../8x8_api/README.md). Then:
+
 ```bash
-# D1 (once)
-npx wrangler d1 create esp_8x8                 # paste database_id into wrangler.toml
-npx wrangler d1 execute esp_8x8 --remote --file=db/schema.sql
-
-# Full 47k catalog — generate then import (import is far faster than execute for bulk):
-npm run import                                 # full db/seed.sql from the MM catalog
-npx wrangler d1 import esp_8x8 --remote --file=db/seed.sql
-
-# Secrets (server-side; never in the client)
-npx wrangler pages secret put LAMBDA_URL
-npx wrangler pages secret put LAMBDA_API_KEY
-
-# Ship
-npm run deploy                                 # builds public/ then `wrangler pages deploy public`
+cd 8x8_esp32/8x8_web
+git submodule update --init --recursive
+npm run build                                # assemble public/ (site + vendor/8x8-ui)
+npx wrangler@latest deploy                   # deploy the "8x8" Worker (+ ASSETS, D1, service binding)
 ```
 
-### Google login (Cloudflare Access)
+Set the backend key secret — the **same key created for the `8x8-api` Worker** (see
+[`../8x8_api/README.md`](../8x8_api/README.md) → _Deploy_ → step 4, the `wrangler secret put API_KEY`
+step), the same one the mirror/device use:
 
-In the Cloudflare dashboard → **Zero Trust → Access → Applications**:
+```bash
+npx wrangler@latest secret put BACKEND_API_KEY
+# paste the 8x8-api key at the prompt; takes effect immediately
+```
 
-1. **Add a self-hosted application** over the Pages hostname (e.g. `esp-8x8-web.pages.dev`, and any custom domain).
-2. **Login method**: add **Google** as an identity provider (Zero Trust → Settings → Authentication).
-3. **Policy**: Allow · *Include* → **Emails** → `delorty@gmail.com` (add others as needed). Everyone else is blocked.
+Full step-by-step (including the backend + Cloudflare Access setup) is in **[DEPLOY.md](DEPLOY.md)**.
 
-Access now gates the whole app + its `/api/*` Functions — unauthenticated requests never reach them.
+### Gate it with Google login (Cloudflare Access) — full setup
 
-## API (used by the fetch adapter in `site/app.js`)
+One-time. The app itself has no auth; Cloudflare Access sits in front of the `8x8` Worker and only
+lets your Google account in.
 
-| Route | Returns |
-|-------|---------|
-| `GET /api/categories` | `string[]` |
-| `GET /api/category-details?category=` | `{ iconsCount }` |
-| `GET /api/icons?category=&start=&end=` | `Icon[]` (inclusive slice) |
-| `GET /api/search?query=&category=&start=&end=` | `{ iconsCount, icons }` |
-| `GET /api/current` | current `Icon` + `{ poweredOff, brightness }` (Lambda) |
-| `POST /api/set` `{iconRef}` · `POST /api/power` `{power}` · `POST /api/brightness` `{brightness}` | proxied to Lambda |
+**Step 1 — Create a Google OAuth client (Google side).**
+In [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services**:
+
+1. **OAuth consent screen** → **External** → set an app name + your email → add `<your_email>`
+   as a **Test user** (leave it in "Testing" — that's enough for a personal allow-list).
+2. **Credentials → Create credentials → OAuth client ID → Application type: Web application.**
+3. **Authorized redirect URIs → Add URI:**
+   ```
+   https://<your_team_domain>.cloudflareaccess.com/cdn-cgi/access/callback
+   ```
+   _(This is your team domain + `/cdn-cgi/access/callback`. Cloudflare also shows this exact URL on
+   the Add-Google screen in Step 2, so you can copy it from there.)_
+4. **Create** → copy the **Client ID** and **Client secret**.
+
+**Step 2 — Add Google as a Zero Trust Access IdP (Cloudflare side).**
+Zero Trust → **Integrations → Identity providers → Add new → Google** → paste the **Client ID** +
+**Client secret** → **Save** → click **Test** (it should bounce you through Google and report success).
+
+**Step 3 — Create the Access application over the Worker.**
+A raw `*.pages.dev` production URL can't be gated by Access, which is why the app is the **`8x8`
+Worker**. The Pages project _Settings_ has no production-Access option, and the "Public DNS" app type
+only accepts domains you own — so use the **Workers** application type:
+
+Zero Trust → **Access → Applications → Add an application → Self-hosted → Workers**:
+
+- **Scope:** the **`8x8`** Worker. ⚠️ **Never `8x8-api`** — gating it would lock out the ESP device
+  and the mirror, which authenticate with the API key, not Google.
+- **Type:** "A Worker production and preview URLs".
+- **Identity provider:** select **Google** (uncheck **One-time PIN** if you want Google-only).
+- **Policy:** create one — **Action: Allow** · Include → **Emails** → `<your_email>` (add others
+  as needed). Everyone else is denied by default.
+- Leave RDP/SSH/VNC options off (they're for infrastructure access, irrelevant here).
+
+**Step 4 — Verify.** Open `https://8x8.<your_subdomain>.workers.dev` in a private window → you should be
+redirected to Cloudflare Access → **Sign in with Google** → only the allow-listed email gets in.
+
+**Fallback:** if you haven't set up the Google OAuth client yet, selecting **One-time PIN** in Step 3
+secures the app immediately (Access emails a login code to `<your_email>`); you can switch the
+app's identity provider to Google later with no other changes.
+
+## Access the page
+
+Open **https://8x8.<your_subdomain>.workers.dev** → you're redirected to Cloudflare Access →
+**Sign in with Google** → only allow-listed emails get in. Once signed in:
+
+- the current icon is shown at the top; browse/search/paginate the catalog below;
+- tap an icon then **Set** to push it to the panel;
+- use the top-right control for **power** on/off and **brightness** (1–3).
+
+Changes made here, from the MagicMirror picker, and the physical panel all stay in sync — they share
+the same `8x8-api` backend + D1 config.
+
+## Update
+
+| Task                         | Command                                                             |
+| ---------------------------- | ------------------------------------------------------------------- |
+| Ship UI/code changes         | `npm run deploy`                                                    |
+| Pull a new shared-UI version | `git submodule update --remote vendor/8x8-ui` then `npm run deploy` |
+| Change who can log in        | edit the Access application policy (dashboard)                      |

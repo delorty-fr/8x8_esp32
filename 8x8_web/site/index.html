@@ -10,13 +10,31 @@
   <link rel="stylesheet" href="vendor/styles/8x8.css">
   <link rel="stylesheet" href="vendor/styles/spinkit.css">
   <style>
+    :root { color-scheme: light; }
     html, body { margin: 0; background: #fff; }
-    /* The shared .MM8x8 panel fills the viewport (white, full height) like the mirror; on very wide
-       screens, cap its width and centre it so the controls don't stretch across a desktop monitor. */
-    @media (min-width: 900px) {
-      body { background: #e9ece9; }
-      .MM8x8 { max-width: 920px; margin: 0 auto; }
+    body {
+      /* The mirror supplies its own typeface; the standalone page must set one or it falls back to
+         the browser's serif default. A clean system sans matches the panel's utilitarian voice. */
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #1b211d;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
     }
+    /* Form controls don't inherit font-family. Pull the text ones (search field + category buttons)
+       onto the UI typeface — but NOT the icon buttons, which must keep their Material Symbols font. */
+    .MM8x8 input, .MM8x8 .catNavBar button { font-family: inherit; }
+    .MM8x8 { font-variant-numeric: tabular-nums; }
+
+    /* Browser surfaces themed from the panel's green accent (scoped to this page; the mirror build is
+       untouched). The panel itself stays full-bleed white like the mirror — no side bands. */
+    #app ::selection { background: var(--color-main); color: #0a3d20; }
+    #app :focus-visible { outline: 2px solid #2cde73; outline-offset: 2px; }
+    .iconPreviewPage, .catNavBar { scrollbar-width: thin; scrollbar-color: #cdd7d1 transparent; }
+    .iconPreviewPage::-webkit-scrollbar, .catNavBar::-webkit-scrollbar { width: 8px; height: 8px; }
+    .iconPreviewPage::-webkit-scrollbar-thumb, .catNavBar::-webkit-scrollbar-thumb { background: #cdd7d1; border-radius: 999px; }
+    .iconPreviewPage::-webkit-scrollbar-thumb:hover, .catNavBar::-webkit-scrollbar-thumb:hover { background: #b7c4bc; }
+    .iconPreviewPage::-webkit-scrollbar-track, .catNavBar::-webkit-scrollbar-track { background: transparent; }
   </style>
 </head>
 <body>

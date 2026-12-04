@@ -37,22 +37,31 @@ export function pageBounds(startParam, endParam, fallbackSize = 20) {
   return { offset: start, limit };
 }
 
-// Proxy a request to the AWS Lambda, injecting the server-side API key. `query` is appended to
-// env.LAMBDA_URL; `body` (if any) is sent as JSON with a POST. The Lambda's status + body are
-// passed straight back to the browser.
-export async function proxyLambda(env, { method = 'GET', query = '', body = null } = {}) {
-  if (!env.LAMBDA_URL) return badRequest('LAMBDA_URL not configured', 500);
-  let url = env.LAMBDA_URL;
-  if (query) url += (url.includes('?') ? '&' : '?') + query;
+// Proxy a request to the live-state backend (the 8x8-api Worker), injecting the server-side API
+// key. `body` (if any) is sent as JSON with a POST; the backend's status + body are passed straight
+// back to the browser.
+//
+// Prefer the `API` service binding (an internal Worker->Worker channel) when present: a public
+// fetch() from one Worker to another on the same workers.dev account is blocked by Cloudflare
+// (error 1042). Falls back to a public fetch to env.BACKEND_URL (e.g. for local dev / custom domain).
+export async function proxyBackend(env, { method = 'GET', query = '', body = null } = {}) {
   const headers = { 'Accept': 'application/json' };
-  if (env.LAMBDA_API_KEY) headers['X-Api-Key'] = env.LAMBDA_API_KEY;
+  if (env.BACKEND_API_KEY) headers['X-Api-Key'] = env.BACKEND_API_KEY;
   if (body != null) headers['Content-Type'] = 'application/json';
+  const init = { method, headers, body: body != null ? JSON.stringify(body) : undefined };
 
-  const resp = await fetch(url, {
-    method,
-    headers,
-    body: body != null ? JSON.stringify(body) : undefined
-  });
+  let resp;
+  if (env.API && typeof env.API.fetch === 'function') {
+    // Service binding: host is irrelevant (routed to the bound Worker); only path/query/method/headers matter.
+    const url = 'https://8x8-api.internal/' + (query ? '?' + query : '');
+    resp = await env.API.fetch(new Request(url, init));
+  } else {
+    if (!env.BACKEND_URL) return badRequest('BACKEND_URL not configured', 500);
+    let url = env.BACKEND_URL;
+    if (query) url += (url.includes('?') ? '&' : '?') + query;
+    resp = await fetch(url, init);
+  }
+
   const text = await resp.text();
   return new Response(text, {
     status: resp.status,

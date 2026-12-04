@@ -1,6 +1,5 @@
 node_modules/
 public/
-db/seed.sql
 .dev.vars
 .wrangler/
 .DS_Store

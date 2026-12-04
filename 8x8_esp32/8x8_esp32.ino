@@ -12,10 +12,10 @@
 #define NUM_LEDS      MATRIX_WIDTH*MATRIX_HEIGHT
 
 #define WIFI_STATUS_LED 0   // pixel index: WiFi connection status
-#define AWS_STATUS_LED  1   // pixel index: AWS/Lambda fetch status
+#define BACKEND_STATUS_LED  1   // pixel index: backend fetch status
 
 #define MAX_POWER_MA     200    // default LED power budget (mA @ 5V); brightness overrides it per-fetch
-#define MAX_FRAMES       120    // hard cap on animation frames (matches Lambda ESP_FRAME_CAP)
+#define MAX_FRAMES       120    // hard cap on animation frames (matches backend ESP_FRAME_CAP)
                                 // storage = MAX_FRAMES * 192 B; competes with TLS heap at fetch time
 #define DEFAULT_FRAME_MS 100    // per-frame delay when the icon has none
 #define REFRESH_MS       30000  // how often to re-fetch the current icon
@@ -27,7 +27,7 @@ CRGB _leds[NUM_LEDS];
 
 // State of the two dedicated status pixels (red = problem, green = ok, blue = init).
 CRGB _wifiStatus = CRGB::Black;
-CRGB _awsStatus  = CRGB::Black;
+CRGB _backendStatus  = CRGB::Black;
 
 // Decoded animation: each frame is a full physical LED buffer, played for _frameDelays[i] ms.
 CRGB     _frames[MAX_FRAMES][NUM_LEDS];
@@ -36,7 +36,7 @@ uint8_t  _frameCount = 0;
 String   _lastRef;              // last seen icon ref; skip re-download while unchanged
 SemaphoreHandle_t _frameMutex = NULL;   // guards the frame buffers across the two tasks
 
-// WiFi + AWS credentials live in secrets.h (gitignored).
+// WiFi + backend credentials live in secrets.h (gitignored).
 // Copy secrets.h.example to secrets.h and fill in your values.
 #include "secrets.h"
 
@@ -51,12 +51,12 @@ void setAllLEDs(CRGB c, CRGB* strip, uint16_t numLeds) {
 // may touch FastLED, so the status SETTERS only update state — rendering happens in the task.
 void showStatusLEDs() {
   _leds[WIFI_STATUS_LED] = _wifiStatus;
-  _leds[AWS_STATUS_LED]  = _awsStatus;
+  _leds[BACKEND_STATUS_LED]  = _backendStatus;
   FastLED.show();
 }
 
 void setWifiStatus(CRGB c) { _wifiStatus = c; }
-void setAwsStatus(CRGB c)  { _awsStatus  = c; }
+void setBackendStatus(CRGB c)  { _backendStatus  = c; }
 
 // RAII wrapper for HTTPClient
 class HTTPClientWrapper {
@@ -79,7 +79,7 @@ void animationTask(void* param) {
     xSemaphoreTake(_frameMutex, portMAX_DELAY);
     if (_frameCount == 0) {
       _leds[WIFI_STATUS_LED] = _wifiStatus;
-      _leds[AWS_STATUS_LED]  = _awsStatus;
+      _leds[BACKEND_STATUS_LED]  = _backendStatus;
       FastLED.show();
       waitMs = 100;
     } else {
@@ -151,7 +151,7 @@ bool parseIconStream(Stream& s) {
 
 // Fetch the current icon and decode it. Retries a few times before giving up, because the first
 // HTTPS request right after WiFi association often fails (DNS/route not settled, transient TLS) —
-// retrying silently avoids a spurious red AWS pixel. Updates the WiFi/AWS status pixels.
+// retrying silently avoids a spurious red backend pixel. Updates the WiFi/backend status pixels.
 bool fetchIcon() {
 
   if (WiFi.status() != WL_CONNECTED) {
@@ -163,7 +163,7 @@ bool fetchIcon() {
 
   for (uint8_t attempt = 1; attempt <= FETCH_ATTEMPTS; attempt++) {
 
-    // API Gateway is HTTPS; the device has no CA bundle, so skip cert validation.
+    // The backend is HTTPS; the device has no CA bundle, so skip cert validation.
     WiFiClientSecure client;
     client.setInsecure();
 
@@ -171,13 +171,13 @@ bool fetchIcon() {
     HTTPClientWrapper wrapper(http);
 
     http.begin(client, GET_ICON_URL);
-    http.addHeader("X-Api-Key", LAMBDA_API_KEY);
+    http.addHeader("X-Api-Key", API_KEY);
     http.addHeader("Accept", "text/plain");
 
     int httpCode = http.GET();
     if (httpCode == 200) {
       if (parseIconStream(*http.getStreamPtr())) {   // stream-parse; memory stays bounded
-        setAwsStatus(CRGB::Green);
+        setBackendStatus(CRGB::Green);
         Serial.printf("fetchIcon - frames=%u freeHeap=%u (attempt %u)\n",
                       _frameCount, ESP.getFreeHeap(), attempt);
         return true;
@@ -188,11 +188,11 @@ bool fetchIcon() {
     if (attempt < FETCH_ATTEMPTS) delay(FETCH_RETRY_MS);
   }
 
-  setAwsStatus(CRGB::Red);
+  setBackendStatus(CRGB::Red);
   return false;
 }
 
-// GET_ICON_URL without its query string -> the Lambda's default GET, which returns just the
+// GET_ICON_URL without its query string -> the backend's default GET, which returns just the
 // current icon ref (a few bytes). Used to detect icon changes cheaply before downloading frames.
 String refUrl() {
   String u = GET_ICON_URL;
@@ -209,7 +209,7 @@ String fetchCurrentRef() {
     HTTPClient http;
     HTTPClientWrapper wrapper(http);
     http.begin(client, refUrl());
-    http.addHeader("X-Api-Key", LAMBDA_API_KEY);
+    http.addHeader("X-Api-Key", API_KEY);
     http.addHeader("Accept", "application/json");
 
     int httpCode = http.GET();
@@ -258,7 +258,7 @@ void setup() {
   WiFi.begin(ssid, password);
 
   setWifiStatus(CRGB::Blue);  // WiFi: initializing (blue=init, green=ok, red=ko)
-  setAwsStatus(CRGB::Blue);   // AWS:  initializing
+  setBackendStatus(CRGB::Blue);   // backend:  initializing
   showStatusLEDs();           // display init state (safe: animation task not started yet)
 
   // Let the ESP's own supervisor handle association retries — do NOT disconnect()/begin() in a
@@ -298,7 +298,7 @@ void loop() {
   // (or we have none yet). Avoids re-downloading the full animation every cycle.
   String ref = fetchCurrentRef();
   if (ref.length() == 0) {
-    setAwsStatus(CRGB::Red);
+    setBackendStatus(CRGB::Red);
     delay(FAIL_RETRY_MS);
     return;
   }
@@ -317,7 +317,7 @@ void loop() {
     }
     _lastRef = ref;
   } else {
-    setAwsStatus(CRGB::Green);   // unchanged; the animation task keeps playing the loaded frames
+    setBackendStatus(CRGB::Green);   // unchanged; the animation task keeps playing the loaded frames
   }
 
   delay(REFRESH_MS);             // animation task plays frames while we wait to re-check

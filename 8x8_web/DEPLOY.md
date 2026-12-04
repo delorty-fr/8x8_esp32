@@ -1,109 +1,88 @@
 # Deploying 8x8_web to Cloudflare
 
-Step-by-step to put the app on Cloudflare Pages, backed by D1, behind Google login (Cloudflare
-Access). Everything except the login gate is CLI (`wrangler`); the gate is dashboard-only.
+Puts the web UI on a Cloudflare **Worker** (`8x8`), backed by the shared **D1** catalog and the
+**`8x8-api`** Worker for live control, behind **Google login (Cloudflare Access)**. Everything except
+the Access login gate is CLI; the gate is dashboard-only.
 
-Run all commands from `8x8_web/`.
+Use a recent wrangler — prefix commands with **`npx wrangler@latest`** (Workers Static Assets needs a
+current version). Run all commands from `8x8_web/`.
 
 ## Prerequisites
 
-- A Cloudflare account.
-- From AWS: the **API Gateway invoke URL** for the 8x8 Lambda (no query string) and its **`x-api-key`**.
-- The shared UI submodule checked out:
-  ```bash
-  git submodule update --init --recursive
-  ```
+- The **`esp_8x8` D1 database** exists and is **seeded** (icons catalog + `config` table) and the
+  **`8x8-api` Worker** is deployed — see **[`../8x8_api/README.md`](../8x8_api/README.md)** (backend +
+  config table) and the **`8x8_icons`** repo (builds/imports the icon catalog).
+- The shared UI submodule checked out: `git submodule update --init --recursive`.
+- A Cloudflare account; `npx wrangler@latest login` once.
 
-## 0. One-time setup
+## 1. Build + deploy the Worker
 
 ```bash
 cd 8x8_esp32/8x8_web
-npm install            # installs wrangler locally
-npx wrangler login     # opens a browser → authorize your Cloudflare account
+npm install
+git submodule update --init --recursive
+npm run build                         # assembles public/ (site + vendor/8x8-ui)
+npx wrangler@latest deploy            # deploys the "8x8" Worker + static assets
 ```
 
-## 1. D1 database (the icon catalog)
+→ URL: `https://8x8.<your-account>.workers.dev`. The **D1 binding** (`DB` → `esp_8x8`) and the
+**service binding** (`API` → `8x8-api`) come from `wrangler.toml`.
+
+## 2. Secrets — reach the 8x8-api Worker
+
+`BACKEND_API_KEY` must be the **same key created for the `8x8-api` Worker** — see
+[`../8x8_api/README.md`](../8x8_api/README.md) → *Deploy* → "set the key" (`wrangler secret put API_KEY`).
 
 ```bash
-npx wrangler d1 create esp_8x8
+npx wrangler@latest secret put BACKEND_API_KEY    # paste: the 8x8-api API key
+npx wrangler@latest secret put BACKEND_URL        # paste: https://8x8-api.<your-account>.workers.dev
 ```
 
-Copy the printed `database_id` into **`wrangler.toml`** (replace `REPLACE_WITH_D1_DATABASE_ID`).
+Control routes reach `8x8-api` over the **`API` service binding**; `BACKEND_URL` is the fallback
+(local dev / no binding). Worker secrets take effect immediately — no redeploy needed.
 
-Create the table, then build and load the catalog (~47k icons):
+Sanity check (public until Access is set — step 3):
 
 ```bash
-npx wrangler d1 execute esp_8x8 --remote --file=db/schema.sql
-npm run import                                      # writes db/seed.sql from the MM catalog
-npx wrangler d1 import  esp_8x8 --remote --file=db/seed.sql
+curl -s https://8x8.<your-account>.workers.dev/api/categories | head -c 120   # categories JSON from D1
 ```
 
-- `d1 import` is much faster than `d1 execute` for the full catalog.
-- If `name_index.json` isn't at the default path, pass it:
-  `npm run import -- --src /path/to/MMM-8x8/icons/categories`
-- For a quick first test, seed a subset instead: `npm run import -- --per-category 50`
+Open the URL — the UI loads, shows the current icon, and Set / power / brightness work. Browsing/search
+read D1 directly.
 
-## 2. Deploy the Pages project
+## 3. Google login — Cloudflare Access
 
-```bash
-npm run deploy         # runs the build, then `wrangler pages deploy public`
-```
+Zero Trust (`one.dash.cloudflare.com`) → **Access → Add an application → Self-hosted → Workers**:
 
-The first deploy **creates** the Pages project (`esp-8x8-web`) and prints its URL
-(`https://esp-8x8-web.pages.dev`).
+1. **Scope:** the **`8x8`** Worker. ⚠️ **Not `8x8-api`** — gating it would lock out the ESP device and
+   the mirror (they authenticate with the API key, not Google).
+2. **Type:** "A Worker production and preview URLs".
+3. **Identity provider:** **Google**. Add it first under **Zero Trust → Integrations → Identity
+   providers** (its redirect URI is `https://<your-team>.cloudflareaccess.com/cdn-cgi/access/callback`).
+4. **Policy:** Action **Allow** · Include → **Emails** → your address.
 
-## 3. Secrets — the Lambda credentials (server-side only)
+Verify in a private window: `https://8x8.<your-account>.workers.dev` → redirected to Google → only
+allow-listed emails get in.
 
-```bash
-npx wrangler pages secret put LAMBDA_URL      --project-name esp-8x8-web
-npx wrangler pages secret put LAMBDA_API_KEY  --project-name esp-8x8-web
-```
-
-- **`LAMBDA_URL`** — API Gateway invoke URL for the 8x8 Lambda, **without** a query string.
-- **`LAMBDA_API_KEY`** — the `x-api-key` for that API Gateway.
-
-These never reach the browser — the Pages Functions inject them. Re-run `npm run deploy` after setting them.
-
-> **Verify the D1 binding.** `wrangler.toml` declares a `[[d1_databases]]` binding named `DB`.
-> If `/api/categories` errors after deploy, bind it in the dashboard:
-> **Workers & Pages → esp-8x8-web → Settings → Functions → D1 database bindings** →
-> variable `DB`, database `esp_8x8` → then redeploy.
-
-## 4. Google login — Cloudflare Access (dashboard, one-time)
-
-Dashboard → **Zero Trust** (the free plan is sufficient):
-
-1. **Settings → Authentication → Login methods → Add → Google** — follow the Google OAuth client
-   steps it shows (create an OAuth client ID/secret in Google Cloud, paste them back).
-2. **Access → Applications → Add an application → Self-hosted**:
-   - **Application domain**: `esp-8x8-web.pages.dev` (add your custom domain too, if any).
-   - **Policy**: Action **Allow** · Include → **Emails** → `delorty@gmail.com` (add others as needed).
-3. Save. Access now gates the whole site **and** its `/api/*` Functions — unauthenticated requests
-   never reach the app or the Lambda.
-
-## Done
-
-Open the URL → Google prompt → only allow-listed accounts get in → the app loads, browses the D1
-catalog, and controls the panel through the Lambda.
+> A raw `*.pages.dev` production URL can't be gated this way, which is why the app is a Worker, not a
+> Pages project. With a custom domain you own on Cloudflare you could instead use the "Public DNS"
+> Access type.
 
 ## Updating later
 
 | Task | Command |
 |------|---------|
-| Ship code/UI changes | `npm run deploy` |
-| Pull a new shared-UI version | `git submodule update --remote 8x8_web/vendor/8x8-ui` then `npm run deploy` |
-| Refresh the icon catalog | `npm run import` then `npx wrangler d1 import esp_8x8 --remote --file=db/seed.sql` |
-| Change who can log in | Edit the Access application policy (dashboard) |
+| Ship code/UI changes | `npm run build && npx wrangler@latest deploy` |
+| Pull a new shared-UI version | `git submodule update --remote vendor/8x8-ui` then redeploy |
+| Refresh the icon catalog | in the `8x8_icons` repo: `npm run seed` then `npx wrangler@latest d1 import esp_8x8 --remote --file=seed.sql` |
+| Change who can log in | edit the Access application policy (dashboard) |
 
 ## Local dev (no deploy)
 
 ```bash
 npm run build
-npx wrangler d1 execute esp_8x8 --local --file=db/schema.sql
-npm run import -- --per-category 50
-npx wrangler d1 execute esp_8x8 --local --file=db/seed.sql
-printf 'LAMBDA_URL="…"\nLAMBDA_API_KEY="…"\n' > .dev.vars   # gitignored
-npm run dev
+printf 'BACKEND_URL="https://8x8-api.<acct>.workers.dev"\nBACKEND_API_KEY="…"\n' > .dev.vars   # gitignored
+npm run dev            # wrangler dev: local Worker serving public/ + /api/*
 ```
 
-`npm test` runs the Function + adapter suites headlessly (no Cloudflare needed).
+`npm test` runs the handler + fetch-adapter suites headlessly (no Cloudflare needed).

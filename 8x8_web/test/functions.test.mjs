@@ -53,7 +53,7 @@ function seedDb() {
   return db;
 }
 
-const env = () => ({ DB: makeD1(seedDb()), LAMBDA_URL: 'https://lambda.example/icon', LAMBDA_API_KEY: 'secret-key' });
+const env = () => ({ DB: makeD1(seedDb()), BACKEND_URL: 'https://backend.example/api', BACKEND_API_KEY: 'secret-key' });
 const req = (url, init) => new Request(url, init);
 const bodyOf = async (resp) => JSON.parse(await resp.text());
 
@@ -118,7 +118,7 @@ test('GET /api/current proxies ?current=1 with X-Api-Key', async () => {
     const resp = await current({ env: env() });
     assert.equal(resp.status, 200);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'https://lambda.example/icon?current=1');
+    assert.equal(calls[0].url, 'https://backend.example/api?current=1');
     assert.equal(calls[0].init.method, 'GET');
     assert.equal(calls[0].init.headers['X-Api-Key'], 'secret-key');
   });
