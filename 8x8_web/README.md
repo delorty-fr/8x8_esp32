@@ -68,12 +68,55 @@ git submodule update --init --recursive     # pulls vendor/8x8-ui
 npm test                                     # optional: runs the handler + adapter suites locally
 ```
 
-Local run (no deploy): put the backend details in a gitignored `.dev.vars`, then `npm run dev`:
+## Run locally
+
+Two ways, depending on whether you want to touch the deployed backend. **Cloudflare Access does not
+apply on localhost**, so there's no Google login in local dev. `.dev.vars` is gitignored (safe for the key).
+
+### Method A — against the deployed backend (simplest, full functionality)
+
+Local code, bound to your real D1 + `8x8-api` via `--remote`:
 
 ```bash
-printf 'BACKEND_URL="https://8x8-api.<your_subdomain>.workers.dev"\nBACKEND_API_KEY="<key>"\n' > .dev.vars
-npm run dev                                  # wrangler dev: local Worker serving public/ + /api/*
+npm install
+git submodule update --init --recursive
+npm run build
+printf 'BACKEND_URL="https://8x8-api.<your_subdomain>.workers.dev"\nBACKEND_API_KEY="<the 8x8-api key>"\n' > .dev.vars
+npx wrangler@latest dev --remote      # http://localhost:8787 — browse, Set, power, brightness all work
 ```
+
+Why `--remote`: the control routes reach `8x8-api` over the **`API` service binding**, which only
+resolves to a reachable worker — in `--remote` that's your deployed `8x8-api` (and the real D1).
+
+> `--remote` runs on Cloudflare's edge under a preview URL, which the Worker's **Access** policy
+> (production *and* preview) gates — so wrangler needs **`cloudflared`** (`brew install cloudflared`)
+> and prompts a one-time Access login. If you'd rather not install it, use **Method B** (no edge,
+> no Access).
+
+### Method B — fully local, no cloud (two workers + local D1)
+
+Run both workers; wrangler's dev registry wires the `API` service binding between them. Each
+`wrangler dev` keeps its **own** local D1, so seed both (or pass a shared `--persist-to <dir>` to both):
+
+```bash
+# terminal 1 — the backend, local D1
+cd ../8x8_api
+npx wrangler@latest d1 execute esp_8x8 --local --file=../../8x8_icons/schema.sql
+# build a subset in the 8x8_icons repo: npm run seed -- --per-category 50
+npx wrangler@latest d1 execute esp_8x8 --local --file=../../8x8_icons/seed.sql
+printf 'API_KEY="devkey"\n' > .dev.vars
+npx wrangler@latest dev               # the 8x8-api worker
+
+# terminal 2 — the web app (its BACKEND_API_KEY must equal 8x8-api's API_KEY)
+cd ../8x8_web
+npx wrangler@latest d1 execute esp_8x8 --local --file=../../8x8_icons/schema.sql   # web browse reads D1 directly
+npx wrangler@latest d1 execute esp_8x8 --local --file=../../8x8_icons/seed.sql
+printf 'BACKEND_API_KEY="devkey"\n' > .dev.vars
+npm run build && npx wrangler@latest dev
+```
+
+*(`npm test` runs the handler + fetch-adapter suites with no Cloudflare at all. For pure UI tinkering
+with mock data, open `vendor/8x8-ui/dev/standalone.html`.)*
 
 ## Deploy
 
