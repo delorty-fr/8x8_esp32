@@ -1,199 +1,145 @@
-# 8x8_esp32
+# 8x8 LED Matrix
 
-A recreational **8×8 RGB LED matrix display** powered by an ESP32. It shows a small
-pixel-art "icon" (emoji-style) that is fetched over WiFi from a cloud backend, so the
-displayed image can be changed remotely without touching the device.
+A WiFi-connected **8×8 RGB LED matrix** that displays a pixel-art "icon" (static or **animated**)
+fetched from the cloud. The icon can be changed remotely — from a phone-friendly **web app** or the
+**MagicMirror** picker — and the physical panel updates on its next poll. Includes the ESP32
+firmware, the cloud backend, both front-ends, and a 3D-printable enclosure.
 
-The ESP32 polls an **AWS Lambda** endpoint (behind API Gateway) every 30 seconds; the
-Lambda returns the current icon's pixel data from **DynamoDB**, and the firmware renders
-it on the matrix. Two pixels double as status indicators (WiFi + cloud), so the device
-tells you at a glance whether it's healthy.
+Author: License: MIT — see [LICENSE](LICENSE).
 
----
-
-## Architecture
-
-```
-  [ client / phone ] ──POST icon──▶ [ API Gateway ] ──▶ [ Lambda: 8x8_lambda ] ──▶ [ DynamoDB ]
-                                           ▲                                          8x8_config
-  [ ESP32 + LED matrix ] ──GET ?key=esp────┘                                          8x8_icons
-         (polls every 30s, renders space-separated hex pixels)
-```
-
-| Directory       | Role                   | Stack                                   |
-|-----------------|------------------------|-----------------------------------------|
-| `8x8_esp32/`    | Firmware               | Arduino C++, FastLED, ArduinoJson       |
-| `8x8_lambda/`   | Cloud backend          | Node.js, AWS SDK v2, DynamoDB           |
-| `8x8_autodesk/` | Physical enclosure CAD | Autodesk Fusion 360 (`.f3d`)            |
-| `8x8_esp32/scripts/` | Build/flash helpers | Bash + arduino-cli                   |
+> **This repo runs entirely on Cloudflare** — two Workers + a D1 database (see below).
 
 ---
 
-## Hardware
+## System architecture
 
-- **MCU:** Adafruit **QT Py ESP32-S2**
-  (the project was originally described for a QT Py ESP32 Pico, but the shipped unit is an
-  **S2** — confirm yours with `arduino-cli board list`; the S2 is **2.4 GHz WiFi only**).
-- **Display:** 8×8 RGB **WS2812B** 5050 flexible LED matrix (64 LEDs, serpentine wiring).
-- **Wiring:** matrix data line → GPIO **17** (`WORD_LEDS_PIN`). Power the matrix at 5 V;
-  the firmware caps draw at 5 V / 200 mA via FastLED.
+```mermaid
+flowchart LR
+  dev["ESP32 + LED matrix<br/>(polls ~30s)"]
+  mm["MagicMirror<br/>(MMM-8x8)"]
+  br["Browser"]
+
+  subgraph CF["Cloudflare"]
+    web["8x8 Worker<br/>(web UI)"]
+    api["8x8-api Worker<br/>(live-state API)"]
+    d1[("D1 esp_8x8<br/>icons + config")]
+  end
+
+  dev -- "GET ?current=esp<br/>(X-Api-Key)" --> api
+  mm  -- "X-Api-Key" --> api
+  br  -- "Google login (Access)" --> web
+  web -- "browse / search" --> d1
+  web -- "control<br/>(service binding)" --> api
+  api -- "read / write" --> d1
+```
+
+> The shared UI core **`8x8-ui`** is a git submodule used by **both** the `8x8` web Worker and the
+> MagicMirror module, so both front-ends render identically.
+
+- **`8x8-api` Worker** is the single source of truth for _live state_ (which icon is shown, power,
+  brightness). The device and mirror call it directly with an `X-Api-Key`; the web app reaches it
+  over an internal service binding. It serves the device a compact per-frame payload and returns
+  JSON to the UIs.
+- **`8x8` Worker** is the web UI — it serves the app and proxies control to `8x8-api`; browse/search
+  read the **D1** icon catalog directly. It sits behind **Cloudflare Access (Google login)**.
+- **D1 `esp_8x8`** holds the ~47k-icon catalog plus the one-row live `config`, shared by both Workers.
+- **`8x8-ui`** is the vanilla-JS UI (renderer + view/flow), kept in one repo and consumed as a git
+  **submodule** by both the web Worker and the MagicMirror module — so both front-ends render identically.
+
+---
+
+## Components
+
+**In this repository (`8x8_esp32`)**
+
+| Directory                           | Role                                      | Details                                                                                                                       |
+| ----------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| [`8x8_esp32/`](8x8_esp32/README.md) | **Firmware** (ESP32 sketch)               | Arduino C++ / FastLED; fetches + animates the icon. → [README](8x8_esp32/README.md)                                           |
+| [`8x8_api/`](8x8_api/README.md)     | **`8x8-api` Worker** — live-state backend | Cloudflare Worker + D1; `X-Api-Key`. → [README](8x8_api/README.md)                                                            |
+| [`8x8_web/`](8x8_web/README.md)     | **`8x8` Worker** — web control UI         | Cloudflare Worker (static assets + `/api/*`) behind Google Access. → [README](8x8_web/README.md), [DEPLOY](8x8_web/DEPLOY.md) |
+| [`8x8_autodesk/`](8x8_autodesk/)    | **Enclosure** CAD                         | Autodesk Fusion 360 `matrix_8x8 v6.f3d`                                                                                       |
+
+**Companion repositories (cloned separately)**
+
+| Repo                                                             | Role                                      | Details                                                                    |
+| ---------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------- |
+| [`8x8-ui`](https://github.com/delorty-fr/8x8-ui)                 | **Shared UI core**                        | Vanilla-JS UI; a submodule in `8x8_web/vendor/8x8-ui` and in the MM module |
+| [`8x8_icons`](https://github.com/delorty-fr/8x8_icons)           | **Icon catalog + D1 seed tooling**        | Optimizes the icons and builds the D1 `icons` seed read by `8x8-api`       |
+| [`MM-SmartScreen`](https://github.com/delorty-fr/MM-SmartScreen) | **MagicMirror picker** (`MMM-8x8` module) | On-mirror UI; same `8x8-ui` core; talks to `8x8-api`                       |
+
+---
+
+## Hardware (summary)
+
+- **MCU:** Adafruit **QT Py ESP32-S2** (2.4 GHz WiFi only).
+- **Display:** 8×8 **WS2812B** 5050 flexible matrix (64 LEDs, serpentine), data on GPIO **17**, powered at 5 V.
 - **Enclosure:** `8x8_autodesk/matrix_8x8 v6.f3d` (open in Fusion 360).
 
+Full wiring, build/flash, status LEDs, and debugging are in the **[firmware README](8x8_esp32/README.md)**.
+
 ---
 
-## Development environment setup
+## Clone the repositories
 
-Requires [`arduino-cli`](https://arduino.github.io/arduino-cli/) (macOS: `brew install arduino-cli`).
+Clone these next to each other (siblings), then run the install steps below:
 
 ```bash
-# 1. Install the ESP32 core + libraries (FastLED, ArduinoJson). One-time, idempotent.
-./8x8_esp32/scripts/setup_toolchain.sh
+# main repo — firmware + both Workers; --recurse-submodules pulls the 8x8-ui shared UI
+git clone --recurse-submodules https://github.com/delorty-fr/8x8_esp32.git 8x8_esp32
 
-# 2. Configure secrets — see "Configuration" below.
+# icon catalog + D1 seed tooling (needed to seed the backend, step 1)
+git clone https://github.com/delorty-fr/8x8_icons.git 8x8_icons
 
-# 3. Compile + flash (auto-detects the USB serial port).
-./8x8_esp32/scripts/flash.sh
+# the MagicMirror picker (step 5)
+git clone https://github.com/delorty-fr/MM-SmartScreen.git MM-SmartScreen
 ```
+
+`8x8-ui` is **not** cloned separately — it comes in as a submodule of `8x8_esp32` (if you cloned
+without `--recurse-submodules`, run `git submodule update --init --recursive`). Edit it there to
+change the web app and the mirror at once.
+
+## Setup — install order
+
+Set the pieces up in dependency order; each step links to the sub-project's own README for the exact
+commands.
+
+1. **Backend — D1 + the `8x8-api` Worker** → **[`8x8_api/README.md`](8x8_api/README.md)**.
+   Create the D1 database (`esp_8x8`) and the `config` table, deploy the Worker, and set its
+   `API_KEY` secret. Nothing else works until this exists — it's what the device, mirror, and web
+   app all talk to.
+
+2. **Seed the icon catalog into D1** → in the **`8x8_icons`** repo (see its `README.md`).
+   There: optimize the icons, build the D1 seed, apply its `icons` schema, and import the seed into
+   the same `esp_8x8` database.
+
+3. **Web app — the `8x8` Worker** → **[`8x8_web/DEPLOY.md`](8x8_web/DEPLOY.md)**.
+   Build + deploy the Worker, point its `BACKEND_API_KEY` at the `8x8-api` key, and set up
+   **Cloudflare Access (Google login)**.
+
+4. **Firmware — the device** → **[`8x8_esp32/README.md`](8x8_esp32/README.md)**.
+   Set `GET_ICON_URL` + `API_KEY` in `secrets.h` to the `8x8-api` Worker, then flash.
+
+5. **MagicMirror picker** — in the separate `MM-SmartScreen` repo:
+   - from the **`MM-SmartScreen` repo root**, init the shared UI submodule:
+     `git submodule update --init --recursive` (pulls `modules/MMM-8x8/vendor/8x8-ui`);
+   - in the `MMM-8x8` module's config, set its backend URL + key fields — `backendUrl` = the `8x8-api`
+     Worker URL and `backendApiKey` = its `API_KEY` (the same values the device/web app use). These
+     live in `config/config.js` (hardcoded), or in `config/config.env` if you drive config from the
+     template (`ESP_8x8_BACKEND_URL` / `ESP_8x8_BACKEND_API_KEY`);
+   - restart MagicMirror.
+
+Once steps 1–2 are up, steps 3–5 are independent and can be done in any order.
 
 ---
 
-## Flashing the device
+## Local development / testing (no Cloudflare)
 
-The helper scripts live in `8x8_esp32/scripts/` and resolve paths relative to themselves, so
-you can run them from anywhere in the repo.
+Each project has a headless test suite you can run without deploying:
 
 ```bash
-# Compile + upload, auto-detecting the first USB serial port:
-./8x8_esp32/scripts/flash.sh
-
-# Useful options:
-./8x8_esp32/scripts/flash.sh -c            # compile only (no upload)
-./8x8_esp32/scripts/flash.sh -p /dev/cu.usbmodem101   # pick the serial port
-./8x8_esp32/scripts/flash.sh -b FQBN       # override the board
-./8x8_esp32/scripts/flash.sh -h            # help
+cd 8x8_api && npm install && npm test     # backend Worker (D1 over node:sqlite)
+cd 8x8_web && npm install && npm test     # web Worker handlers + fetch adapter
 ```
 
-Board FQBN used by default: `esp32:esp32:adafruit_qtpy_esp32s2`. Find your port with
-`arduino-cli board list`.
-
-Prefer a GUI? You can also open `8x8_esp32/8x8_esp32.ino` in the **Arduino IDE**, select the
-QT Py ESP32-S2 board and the right port, and click Upload.
-
-### Reading serial logs (ESP32-S2 gotcha)
-
-The S2 uses **native USB-CDC**, which only streams once **DTR is asserted** — plain
-`arduino-cli monitor` can appear silent. Use any serial tool that raises DTR at **9600 baud**
-(e.g. the Arduino IDE Serial Monitor, or a pyserial reader with `dtr=True`). On boot the
-firmware prints a build-timestamp banner so you can confirm which build is actually running.
-
----
-
-## Configuration
-
-Credentials live in **`8x8_esp32/secrets.h`**, which is **gitignored** so your real values are
-never committed. The sketch `#include`s it.
-
-```bash
-# Create your local secrets file from the template:
-cp 8x8_esp32/secrets.h.example 8x8_esp32/secrets.h
-# then edit 8x8_esp32/secrets.h and fill in the four values.
-```
-
-`secrets.h` defines:
-
-```cpp
-const char*  ssid           = "YOUR_WIFI_SSID";      // 2.4 GHz network only
-const char*  password       = "YOUR_WIFI_PASSWORD";
-const String LAMBDA_API_KEY = "YOUR_API_GATEWAY_KEY";
-const String GET_ICON_URL   = "https://XXXXX.execute-api.us-west-2.amazonaws.com/default/8x8_lambda?key=esp";
-```
-
-Notes:
-- **`ssid` must be a 2.4 GHz network** — the ESP32-S2 cannot see 5 GHz SSIDs. SSIDs are
-  case-sensitive.
-- **`GET_ICON_URL` must end with `?key=esp`.** Without it the Lambda returns raw JSON instead
-  of the space-separated hex string the firmware parses, and the icon won't render.
-- These are C strings: escape any `\` as `\\` and any `"` as `\"`.
-
-> ⚠️ Only `secrets.h.example` (placeholders) is committed. Your real `secrets.h` is ignored by
-> git — keep it that way; never force-add it.
-
----
-
-## Where to find the config values in AWS
-
-Everything lives in the **US West (Oregon) / `us-west-2`** region — set the console region
-selector there first, or the resources won't appear.
-
-| What you need        | AWS resource                                   | Where in the console                                                                 |
-|----------------------|------------------------------------------------|--------------------------------------------------------------------------------------|
-| `GET_ICON_URL`       | API Gateway API **`8x8_lambda-API`**           | API Gateway → `8x8_lambda-API` → **Stages** → `default` → **Invoke URL**, then append the resource path **`/8x8_lambda`** and **`?key=esp`** |
-| `LAMBDA_API_KEY`     | API key **`8x8_LAMBDA_API_KEY`**               | API Gateway → **API keys** → `8x8_LAMBDA_API_KEY` → **Show**                          |
-| Backend function     | Lambda **`8x8_lambda`**                         | Lambda → Functions → `8x8_lambda`                                                    |
-| Icon / config data   | DynamoDB tables `8x8_config`, `8x8_icons`       | DynamoDB → Tables                                                                     |
-
-Resulting URL shape:
-
-```
-https://<api-id>.execute-api.us-west-2.amazonaws.com/default/8x8_lambda?key=esp
-```
-
-You can verify the endpoint before flashing:
-
-```bash
-curl -H "X-Api-Key: <LAMBDA_API_KEY>" \
-  "https://<api-id>.execute-api.us-west-2.amazonaws.com/default/8x8_lambda?key=esp"
-# → a space-separated list of 64 hex colors (e.g. "10caf4 10caf4 4a2828 ...")
-```
-
----
-
-## LED status & debugging
-
-The device is designed to be debugged **by eye**. Two pixels (0 and 1) show status during
-**init and errors**. When everything is healthy, the fetched icon is drawn across the whole
-panel — including pixels 0 and 1 — so the status dots are only visible while something is
-wrong or still starting up:
-
-| Pixel | Indicator | 🔵 Blue | 🟢 Green | 🔴 Red |
-|-------|-----------|---------|----------|--------|
-| **0** | WiFi      | initializing / connecting | connected | dropped after connecting |
-| **1** | AWS fetch | initializing (no fetch yet) | last request OK | last request failed |
-
-**Boot indicator:** on every power-up/reset the whole panel does a **blue flash**
-(blank → blue → blank) before status comes up. WS2812B LEDs latch their last color across a
-reset, so this flash is how you confirm the board actually rebooted.
-
-**Reading the two pixels at a glance:**
-
-| Pixel 0 (WiFi) | Pixel 1 (AWS) | Meaning |
-|----------------|----------------|---------|
-| 🔵 blue | 🔵 blue | Booting / connecting. **Stuck here = WiFi not connecting** — check SSID/password (serial `disconnect reason`) |
-| 🟢 green | 🔵 blue | WiFi connected; first fetch not done yet |
-| 🟢 green | 🔴 red | WiFi OK but Lambda fetch failing — check URL / API key / `?key=esp` |
-| 🟢 green | 🟢 green | Healthy — icon is rendering |
-
-For the precise cause, read the serial log at **9600 baud** (DTR asserted). The firmware prints:
-- a build-timestamp banner at boot,
-- `[WiFi] disconnect reason=<n>` on WiFi failures (e.g. 201 = AP not found, 15/2/202 = auth),
-- `displayIcon - error code: <n>` plus the response body on HTTP failures.
-
-See the [Troubleshooting](#troubleshooting) table for the full mapping.
-
----
-
-## Troubleshooting
-
-| Symptom | Likely cause | Fix |
-|---------|-------------|-----|
-| Pixel 0 stays **red**, serial prints endless dots | WiFi not connecting | Check serial `[WiFi] disconnect reason`: **201** = SSID not found (typo or 5 GHz); **2/15/202** = wrong password |
-| Pixel 1 **red**, serial `error code: -1` | Can't reach endpoint | Empty/rong `GET_ICON_URL`, or HTTPS without a secure client (firmware uses `WiFiClientSecure::setInsecure()`) |
-| Pixel 1 **red**, `error code: 403` | API key rejected | Wrong `LAMBDA_API_KEY`, or key not linked to the stage's usage plan |
-| Icon renders as garbage | Wrong payload format | Ensure `GET_ICON_URL` ends with `?key=esp` |
-| Serial shows nothing | S2 USB-CDC needs DTR | Use a monitor that asserts DTR at 9600 baud |
-
----
-
-## License
-
-MIT © 2024 Yoann Delort — see [LICENSE](LICENSE).
+The shared `8x8-ui` repo has its own jsdom flow test. The firmware is built/flashed via
+`8x8_esp32/scripts/` (see its README).
