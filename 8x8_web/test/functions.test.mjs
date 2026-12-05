@@ -3,9 +3,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { onRequestGet as categories } from '../functions/api/categories.js';
 import { onRequestGet as categoryDetails } from '../functions/api/category-details.js';
@@ -16,7 +13,18 @@ import { onRequestPost as setIcon } from '../functions/api/set.js';
 import { onRequestPost as power } from '../functions/api/power.js';
 import { onRequestPost as brightness } from '../functions/api/brightness.js';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// Minimal `icons` table DDL — mirrors 8x8_icons/schema.sql (the live catalog schema). Inlined so the
+// test is self-contained (no cross-repo file read). Indexes are perf-only and irrelevant to the unit
+// test, so they're omitted here.
+const ICONS_DDL = `CREATE TABLE icons (
+  file         TEXT PRIMARY KEY,
+  id           INTEGER,
+  name         TEXT NOT NULL,
+  name_lower   TEXT NOT NULL,
+  category     TEXT NOT NULL,
+  is_animation INTEGER NOT NULL DEFAULT 0,
+  body         TEXT NOT NULL
+);`;
 
 // --- D1 shim over node:sqlite (matches the subset the Functions use) --------------------------
 function makeD1(db) {
@@ -37,7 +45,7 @@ function makeD1(db) {
 
 function seedDb() {
   const db = new DatabaseSync(':memory:');
-  db.exec(readFileSync(join(root, 'db', 'schema.sql'), 'utf8'));
+  db.exec(ICONS_DDL);
   const body = JSON.stringify({ icons: [[[null]]], delays: [] });
   const rows = [
     ['10050.json', 10050, 'mona', 'mona', 'emoji', 1],
