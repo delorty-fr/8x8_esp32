@@ -78,6 +78,7 @@ apply on localhost**, so there's no Google login in local dev. `.dev.vars` is gi
 Local code, bound to your real D1 + `8x8-api` via `--remote`:
 
 ```bash
+cd 8x8_esp32/8x8_web                   # run everything below from the web app folder
 npm install
 git submodule update --init --recursive
 npm run build
@@ -85,13 +86,23 @@ printf 'BACKEND_URL="https://8x8-api.<your_subdomain>.workers.dev"\nBACKEND_API_
 npx wrangler@latest dev --remote      # http://localhost:8787 — browse, Set, power, brightness all work
 ```
 
-Why `--remote`: the control routes reach `8x8-api` over the **`API` service binding**, which only
-resolves to a reachable worker — in `--remote` that's your deployed `8x8-api` (and the real D1).
+This is the **UI connected to the remote API**: your local code runs on a Cloudflare preview bound to
+the **deployed** D1 + `8x8-api`, so the UI uses live catalog + live panel state. `--remote` is what
+makes the bindings resolve to the real resources (the `API` service binding + `DB` only point at the
+deployed ones in remote mode; plain local dev can't reach them). Served at `http://localhost:8787`,
+and Access doesn't apply to localhost — so no Google login in dev.
 
-> `--remote` runs on Cloudflare's edge under a preview URL, which the Worker's **Access** policy
-> (production *and* preview) gates — so wrangler needs **`cloudflared`** (`brew install cloudflared`)
-> and prompts a one-time Access login. If you'd rather not install it, use **Method B** (no edge,
-> no Access).
+> **The one snag — `cloudflared`.** The `--remote` preview runs on a `*.workers.dev` preview URL. If
+> your Access application covers **preview** URLs, wrangler must authenticate through Access and asks
+> you to install **`cloudflared`** (`brew install cloudflared`, then a one-time browser login).
+> Two ways to avoid it:
+>
+> 1. **Scope Access to production only** — Zero Trust → your `8x8` app → set its Workers target to
+>    *"A Worker production URLs"* (not "production and preview"). The preview URL is then ungated and
+>    `wrangler@latest dev --remote` just works. (Production stays gated, so the live app is unaffected.)
+> 2. **Install `cloudflared`** and accept the one-time Access login.
+>
+> Or skip the edge entirely with **Method B** (fully local, below).
 
 ### Method B — fully local, no cloud (two workers + local D1)
 

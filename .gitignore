@@ -8,3 +8,6 @@ CLAUDE.md
 build/
 *.bin
 *.elf
+
+# Wrangler local cache / credentials
+.wrangler/
