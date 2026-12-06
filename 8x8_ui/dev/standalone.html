@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>8x8-ui — standalone dev harness</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #ddd; }
+    #devbar { position: fixed; z-index: 999; top: 8px; left: 8px; display: flex; gap: 6px; }
+    #devbar button { font: 12px/1 system-ui, sans-serif; padding: 6px 10px; border-radius: 6px; border: 1px solid #999; background: #fff; cursor: pointer; }
+
+    /* The app runs inside an iframe so its OWN width is a real viewport — that is what the
+       responsive @media (max-width: 640px) rules key off. (Narrowing a plain element, as the old
+       harness did, never fires viewport media queries, so the mobile layout never appeared.) */
+    #appFrame { display: block; border: 0; width: 100%; height: 100vh; background: #fff; }
+    #appFrame.phone {
+      width: 390px; height: 800px; margin: 24px auto; border-radius: 28px;
+      box-shadow: 0 0 0 100vmax #bbb, 0 12px 40px rgba(0, 0, 0, 0.35);
+    }
+  </style>
+</head>
+<body>
+  <div id="devbar">
+    <button id="toggleFrame">Toggle phone width</button>
+  </div>
+  <iframe id="appFrame" src="_frame.html" title="8x8-ui preview"></iframe>
+
+  <script>
+    document.getElementById('toggleFrame').onclick = function () {
+      document.getElementById('appFrame').classList.toggle('phone');
+    };
+  </script>
+</body>
+</html>

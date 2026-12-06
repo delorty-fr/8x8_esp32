@@ -32,17 +32,17 @@ flowchart LR
   a Worker can (Access "Workers" application type). The backend `8x8-api` Worker + D1 are set up in
   [`../8x8_api/README.md`](../8x8_api/README.md).
 
-The UI itself is the shared `8x8-ui` vanilla-JS core, vendored
-as a git submodule at `vendor/8x8-ui` and also used by the MagicMirror module — one source of truth.
+The UI itself is the shared `8x8_ui` vanilla-JS core, which lives first-party in this monorepo at
+[`../8x8_ui`](../8x8_ui) (the single source of truth) and is also used by the MagicMirror module.
 
 ## What's in this folder
 
 ```
-site/            authored static files: index.html + app.js (the fetch adapter that implements the 8x8-ui api)
+site/            authored static files: index.html + app.js (the fetch adapter that implements the 8x8_ui api)
 worker/index.js  Worker entry: serves static ASSETS and routes /api/* to the handlers below
 functions/api/   per-route handlers: categories, category-details, icons, search, current, set, power, brightness
 lib/common.js    shared helpers: JSON responses, D1 row→icon, pagination bounds, proxyBackend (→ 8x8-api)
-vendor/8x8-ui    shared UI submodule (renderer + view/flow + styles + fonts)
+../8x8_ui        shared UI source (renderer + view/flow + styles + fonts) — build copies it into public/vendor/
 scripts/build.mjs       assembles everything into public/ (what the Worker serves) — no bundler
 test/            node --test suites (handlers over node:sqlite + fetch-adapter)  →  npm test
 wrangler.toml    Worker config: name "8x8", ASSETS, D1 binding (DB), service binding (API → 8x8-api)
@@ -64,7 +64,6 @@ Prerequisites: Node 18+, a Cloudflare account, and a recent wrangler (use `npx w
 ```bash
 cd 8x8_esp32/8x8_web
 npm install
-git submodule update --init --recursive     # pulls vendor/8x8-ui
 npm test                                     # optional: runs the handler + adapter suites locally
 ```
 
@@ -80,11 +79,15 @@ Local code, bound to your real D1 + `8x8-api` via `--remote`:
 ```bash
 cd 8x8_esp32/8x8_web                   # run everything below from the web app folder
 npm install
-git submodule update --init --recursive
 npm run build
 printf 'BACKEND_URL="https://8x8-api.<your_subdomain>.workers.dev"\nBACKEND_API_KEY="<the 8x8-api key>"\n' > .dev.vars
 npx wrangler@latest dev --remote      # http://localhost:8787 — browse, Set, power, brightness all work
 ```
+
+**Shortcut:** once `.dev.vars` exists, `./run_locally.sh` runs both steps in one go. It builds with
+`scripts/build.mjs --dev`, which symlinks `public/vendor → ../8x8_ui` instead of copying — so you can
+edit the shared UI in `../8x8_ui` and just **refresh the browser** to see the change, no rebuild.
+(Plain `npm run build` / `npm run deploy` always copy real files, which is what a deploy needs.)
 
 This is the **UI connected to the remote API**: your local code runs on a Cloudflare preview bound to
 the **deployed** D1 + `8x8-api`, so the UI uses live catalog + live panel state. `--remote` is what
@@ -127,75 +130,17 @@ npm run build && npx wrangler@latest dev
 ```
 
 *(`npm test` runs the handler + fetch-adapter suites with no Cloudflare at all. For pure UI tinkering
-with mock data, open `vendor/8x8-ui/dev/standalone.html`.)*
+with mock data, open `../8x8_ui/dev/standalone.html`.)*
 
 ## Deploy
 
-The backend must exist first: the **`esp_8x8` D1** database (seeded with the icon catalog) and the
-**`8x8-api` Worker** — see [`../8x8_api/README.md`](../8x8_api/README.md). Then:
+Deploying is a **Worker build + `wrangler deploy`**, the `BACKEND_API_KEY` / `BACKEND_URL` secrets
+(the backend — `esp_8x8` D1 + the `8x8-api` Worker — must exist first, see
+[`../8x8_api/README.md`](../8x8_api/README.md)), and a one-time **Cloudflare Access (Google login)**
+gate in front of the `8x8` Worker.
 
-```bash
-cd 8x8_esp32/8x8_web
-git submodule update --init --recursive
-npm run build                                # assemble public/ (site + vendor/8x8-ui)
-npx wrangler@latest deploy                   # deploy the "8x8" Worker (+ ASSETS, D1, service binding)
-```
-
-Set the backend key secret — the **same key created for the `8x8-api` Worker** (see
-[`../8x8_api/README.md`](../8x8_api/README.md) → _Deploy_ → step 4, the `wrangler secret put API_KEY`
-step), the same one the mirror/device use:
-
-```bash
-npx wrangler@latest secret put BACKEND_API_KEY
-# paste the 8x8-api key at the prompt; takes effect immediately
-```
-
-Full step-by-step (including the backend + Cloudflare Access setup) is in **[DEPLOY.md](DEPLOY.md)**.
-
-### Gate it with Google login (Cloudflare Access) — full setup
-
-One-time. The app itself has no auth; Cloudflare Access sits in front of the `8x8` Worker and only
-lets your Google account in.
-
-**Step 1 — Create a Google OAuth client (Google side).**
-In [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services**:
-
-1. **OAuth consent screen** → **External** → set an app name + your email → add `<your_email>`
-   as a **Test user** (leave it in "Testing" — that's enough for a personal allow-list).
-2. **Credentials → Create credentials → OAuth client ID → Application type: Web application.**
-3. **Authorized redirect URIs → Add URI:**
-   ```
-   https://<your_team_domain>.cloudflareaccess.com/cdn-cgi/access/callback
-   ```
-   _(This is your team domain + `/cdn-cgi/access/callback`. Cloudflare also shows this exact URL on
-   the Add-Google screen in Step 2, so you can copy it from there.)_
-4. **Create** → copy the **Client ID** and **Client secret**.
-
-**Step 2 — Add Google as a Zero Trust Access IdP (Cloudflare side).**
-Zero Trust → **Integrations → Identity providers → Add new → Google** → paste the **Client ID** +
-**Client secret** → **Save** → click **Test** (it should bounce you through Google and report success).
-
-**Step 3 — Create the Access application over the Worker.**
-A raw `*.pages.dev` production URL can't be gated by Access, which is why the app is the **`8x8`
-Worker**. The Pages project _Settings_ has no production-Access option, and the "Public DNS" app type
-only accepts domains you own — so use the **Workers** application type:
-
-Zero Trust → **Access → Applications → Add an application → Self-hosted → Workers**:
-
-- **Scope:** the **`8x8`** Worker. ⚠️ **Never `8x8-api`** — gating it would lock out the ESP device
-  and the mirror, which authenticate with the API key, not Google.
-- **Type:** "A Worker production and preview URLs".
-- **Identity provider:** select **Google** (uncheck **One-time PIN** if you want Google-only).
-- **Policy:** create one — **Action: Allow** · Include → **Emails** → `<your_email>` (add others
-  as needed). Everyone else is denied by default.
-- Leave RDP/SSH/VNC options off (they're for infrastructure access, irrelevant here).
-
-**Step 4 — Verify.** Open `https://8x8.<your_subdomain>.workers.dev` in a private window → you should be
-redirected to Cloudflare Access → **Sign in with Google** → only the allow-listed email gets in.
-
-**Fallback:** if you haven't set up the Google OAuth client yet, selecting **One-time PIN** in Step 3
-secures the app immediately (Access emails a login code to `<your_email>`); you can switch the
-app's identity provider to Google later with no other changes.
+The full step-by-step — build + deploy, the secrets, the Google OAuth + Access setup, and the
+"updating later" table — lives in **[DEPLOY.md](DEPLOY.md)**.
 
 ## Access the page
 
@@ -209,10 +154,5 @@ Open **https://8x8.<your_subdomain>.workers.dev** → you're redirected to Cloud
 Changes made here, from the MagicMirror picker, and the physical panel all stay in sync — they share
 the same `8x8-api` backend + D1 config.
 
-## Update
-
-| Task                         | Command                                                             |
-| ---------------------------- | ------------------------------------------------------------------- |
-| Ship UI/code changes         | `npm run deploy`                                                    |
-| Pull a new shared-UI version | `git submodule update --remote vendor/8x8-ui` then `npm run deploy` |
-| Change who can log in        | edit the Access application policy (dashboard)                      |
+Shipping changes later (code/UI, the shared `../8x8_ui`, the icon catalog, who can log in) is covered
+by the update table in **[DEPLOY.md](DEPLOY.md)**.

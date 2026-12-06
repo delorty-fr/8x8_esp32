@@ -1,0 +1,13 @@
+{
+  "name": "8x8_ui",
+  "version": "0.1.0",
+  "description": "Shared 8x8 LED-matrix control UI (renderer + view + flow). First-party package in the 8x8_esp32 monorepo; built into the 8x8_web app and pulled into the MagicMirror module (MMM-8x8) via its update-8x8-ui.sh.",
+  "license": "MIT",
+  "author": "Yoann Delort",
+  "scripts": {
+    "test": "node dev/smoke-test.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^24.1.0"
+  }
+}

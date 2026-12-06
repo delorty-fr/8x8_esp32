@@ -12,7 +12,7 @@ current version). Run all commands from `8x8_web/`.
 - The **`esp_8x8` D1 database** exists and is **seeded** (icons catalog + `config` table) and the
   **`8x8-api` Worker** is deployed — see **[`../8x8_api/README.md`](../8x8_api/README.md)** (backend +
   config table) and the **`8x8_icons`** repo (builds/imports the icon catalog).
-- The shared UI submodule checked out: `git submodule update --init --recursive`.
+- The shared UI source present at the repo root in `../8x8_ui` (first-party, part of this monorepo).
 - A Cloudflare account; `npx wrangler@latest login` once.
 
 ## 1. Build + deploy the Worker
@@ -20,8 +20,7 @@ current version). Run all commands from `8x8_web/`.
 ```bash
 cd 8x8_esp32/8x8_web
 npm install
-git submodule update --init --recursive
-npm run build                         # assembles public/ (site + vendor/8x8-ui)
+npm run build                         # assembles public/ (site + ../8x8_ui)
 npx wrangler@latest deploy            # deploys the "8x8" Worker + static assets
 ```
 
@@ -52,37 +51,58 @@ read D1 directly.
 
 ## 3. Google login — Cloudflare Access
 
-Zero Trust (`one.dash.cloudflare.com`) → **Access → Add an application → Self-hosted → Workers**:
+One-time. The app itself has no auth; Cloudflare Access sits in front of the `8x8` Worker and only
+lets your Google account in.
 
-1. **Scope:** the **`8x8`** Worker. ⚠️ **Not `8x8-api`** — gating it would lock out the ESP device and
-   the mirror (they authenticate with the API key, not Google).
-2. **Type:** "A Worker production and preview URLs".
-3. **Identity provider:** **Google**. Add it first under **Zero Trust → Integrations → Identity
-   providers** (its redirect URI is `https://<your-team>.cloudflareaccess.com/cdn-cgi/access/callback`).
-4. **Policy:** Action **Allow** · Include → **Emails** → your address.
+**Step 1 — Create a Google OAuth client (Google side).**
+In [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services**:
 
-Verify in a private window: `https://8x8.<your-account>.workers.dev` → redirected to Google → only
-allow-listed emails get in.
+1. **OAuth consent screen** → **External** → set an app name + your email → add `<your_email>`
+   as a **Test user** (leave it in "Testing" — that's enough for a personal allow-list).
+2. **Credentials → Create credentials → OAuth client ID → Application type: Web application.**
+3. **Authorized redirect URIs → Add URI:**
+   ```
+   https://<your_team_domain>.cloudflareaccess.com/cdn-cgi/access/callback
+   ```
+   _(Your team domain + `/cdn-cgi/access/callback`. Cloudflare also shows this exact URL on the
+   Add-Google screen in Step 2, so you can copy it from there.)_
+4. **Create** → copy the **Client ID** and **Client secret**.
 
-> A raw `*.pages.dev` production URL can't be gated this way, which is why the app is a Worker, not a
-> Pages project. With a custom domain you own on Cloudflare you could instead use the "Public DNS"
-> Access type.
+**Step 2 — Add Google as a Zero Trust Access IdP (Cloudflare side).**
+Zero Trust → **Integrations → Identity providers → Add new → Google** → paste the **Client ID** +
+**Client secret** → **Save** → click **Test** (it should bounce you through Google and report success).
+
+**Step 3 — Create the Access application over the Worker.**
+A raw `*.pages.dev` production URL can't be gated by Access, which is why the app is the **`8x8`
+Worker** (with a custom domain you own on Cloudflare you could instead use the "Public DNS" app type).
+Zero Trust → **Access → Applications → Add an application → Self-hosted → Workers**:
+
+- **Scope:** the **`8x8`** Worker. ⚠️ **Never `8x8-api`** — gating it would lock out the ESP device
+  and the mirror, which authenticate with the API key, not Google.
+- **Type:** "A Worker production and preview URLs".
+- **Identity provider:** select **Google** (uncheck **One-time PIN** if you want Google-only).
+- **Policy:** create one — **Action: Allow** · Include → **Emails** → `<your_email>` (add others
+  as needed). Everyone else is denied by default.
+- Leave RDP/SSH/VNC options off (they're for infrastructure access, irrelevant here).
+
+**Step 4 — Verify.** Open `https://8x8.<your-account>.workers.dev` in a private window → redirected to
+Cloudflare Access → **Sign in with Google** → only the allow-listed email gets in.
+
+**Fallback:** if you haven't set up the Google OAuth client yet, selecting **One-time PIN** in Step 3
+secures the app immediately (Access emails a login code to `<your_email>`); switch the app's identity
+provider to Google later with no other changes.
 
 ## Updating later
 
 | Task | Command |
 |------|---------|
 | Ship code/UI changes | `npm run build && npx wrangler@latest deploy` |
-| Pull a new shared-UI version | `git submodule update --remote vendor/8x8-ui` then redeploy |
+| Change the shared UI | edit `../8x8_ui` directly, then redeploy |
 | Refresh the icon catalog | in the `8x8_icons` repo: `npm run seed` then `npx wrangler@latest d1 import esp_8x8 --remote --file=seed.sql` |
 | Change who can log in | edit the Access application policy (dashboard) |
 
 ## Local dev (no deploy)
 
-```bash
-npm run build
-printf 'BACKEND_URL="https://8x8-api.<acct>.workers.dev"\nBACKEND_API_KEY="…"\n' > .dev.vars   # gitignored
-npm run dev            # wrangler dev: local Worker serving public/ + /api/*
-```
-
-`npm test` runs the handler + fetch-adapter suites headlessly (no Cloudflare needed).
+Running the app locally (against the deployed backend via `./run_locally.sh`, or fully local with two
+workers) — plus the hot-reload symlink loop and `npm test` — is covered in **[README.md](README.md) →
+Run locally**.

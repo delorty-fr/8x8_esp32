@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>8x8-ui preview</title>
+  <link rel="stylesheet" href="../styles/material-symbols.css">
+  <link rel="stylesheet" href="../styles/8x8.css">
+  <link rel="stylesheet" href="../styles/spinkit.css">
+  <style> html, body { margin: 0; } </style>
+</head>
+<body>
+  <!-- The bare app mount. Loaded inside the resizable iframe in standalone.html so the app's own
+       viewport width drives the @media (max-width: 640px) responsive rules. Open standalone.html
+       (not this file) to get the phone-width toggle. -->
+  <div id="root"></div>
+
+  <script src="../src/renderer.js"></script>
+  <script src="../src/app.js"></script>
+  <script src="sample-icons.js"></script>
+  <script src="mock-adapter.js"></script>
+  <script>
+    var api = window.makeMockApi({ latency: 250 });
+    window.ESP8x8.createApp(document.getElementById('root'), api, {
+      iconsPerPage: 12,
+      log: function () { console.log.apply(console, ['[8x8-ui]'].concat([].slice.call(arguments))); }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+node_modules/
+.DS_Store
+# local-only reference copy of the original MM module (kept out of the shared repo)
+dev/_mm-original-reference.js

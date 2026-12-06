@@ -1,0 +1,656 @@
+:root {
+  --color-main: rgba(44, 222, 115, 0.5);
+  --color-main-solid: rgb(44, 222, 115);   /* fully-opaque brand green (e.g. the brightness dot) */
+  --pixel-s: 12px;
+  --pixel-m: 24px;
+}
+
+.MM8x8 {
+  background-color: white;
+  padding: 40px;
+  height: 100vh !important;
+  /* Keep the 40px padding INSIDE the 100vh so the panel never exceeds the viewport (otherwise the
+     whole page scrolls instead of just the icon grid). */
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  /* Anchor absolutely-positioned controls (e.g. the top-right brightness button) to the panel. */
+  position: relative;
+  /* Neutralise the global body text-shadow (e.g. WallberryTheme) — this is a white panel,
+     so the inherited dark glyph shadow (seen on the search icon) is unwanted here. */
+  text-shadow: none;
+}
+
+.playAnimation-action {
+  position: absolute;
+  right: 0;
+  top: 0;
+  margin: 12px;
+}
+
+/* Brightness/power trigger — top-right, shifted 24px in from the corner; opens the menu below it. */
+.brightness-action {
+  position: absolute;
+  right: 0;
+  top: 0;
+  margin: 36px;   /* 12px base + 24px inward shift (left & top) */
+  z-index: 10;
+}
+
+/* Dimmed while the panel is off, to signal the "off" state. */
+.brightness-action.powered-off {
+  opacity: 0.45;
+}
+
+/* Popup panel below the trigger: vertical slider + power toggle. Hidden until `.open`.
+   Centered horizontally on the trigger icon: the trigger's center sits 34px from the panel's
+   right edge (12px margin + 22px half of the 44px button), so right:34px + translateX(50%) aligns
+   the menu's center to it. */
+.brightness-menu {
+  position: absolute;
+  top: 88px;          /* just below the trigger: 36px margin + 44px button + 8px gap */
+  right: 58px;        /* trigger center from the right edge: 36px margin + 22px half-button */
+  transform: translateX(50%);
+  z-index: 11;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 12px;
+  border-radius: 16px;
+  background: white;
+  color: #222;
+  /* Same layered shadow as the search bar on focus (down-right), plus a faint top-left shadow +
+     hairline so the panel's top/left edges stay visible against the white background. */
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.05),
+    -2px -2px 6px rgba(0, 0, 0, 0.06),
+    2.8px 2.8px 2.2px rgba(0, 0, 0, 0.02),
+    6.7px 6.7px 5.3px rgba(0, 0, 0, 0.028),
+    12.5px 12.5px 10px rgba(0, 0, 0, 0.035),
+    22.3px 22.3px 17.9px rgba(0, 0, 0, 0.042),
+    41.8px 41.8px 33.4px rgba(0, 0, 0, 0.05),
+    100px 100px 80px rgba(0, 0, 0, 0.07);
+}
+.brightness-menu.open {
+  display: flex;
+}
+.brightness-menu-label {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  opacity: 0.7;
+}
+
+/* Fully custom vertical slider. We don't recolour the native track (its pseudo-element can't be
+   split into a fill cross-browser, especially in vertical writing-mode); instead we stack our own
+   grey track + a coloured fill behind the input, and the input only draws the round thumb (the dot)
+   on a transparent track. The fill rises from the bottom up to the dot, so its height reads as the
+   current level. 120px track / 18px thumb — keep in sync with app.js updateBrightnessFill (9/102). */
+.brightness-slider-wrap {
+  position: relative;
+  width: 8px;
+  height: 120px;
+}
+.brightness-slider-wrap.powered-off {
+  opacity: 0.4;
+}
+.brightness-track {
+  position: absolute;
+  inset: 0;
+  background: #e0e0e0;     /* the track, light grey */
+  border-radius: 999px;
+}
+.brightness-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--color-main);
+  border-radius: 999px;
+  transition: height 0.12s ease;
+}
+.brightness-slider {
+  appearance: none;
+  -webkit-appearance: none;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  position: absolute;
+  inset: 0;
+  width: 8px;
+  height: 120px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.brightness-slider-wrap.powered-off .brightness-slider {
+  cursor: default;
+}
+/* Transparent track pseudo-elements so our drawn track + fill show through. */
+.brightness-slider::-webkit-slider-runnable-track {
+  background: transparent;
+  border-radius: 999px;
+}
+.brightness-slider::-moz-range-track {
+  background: transparent;
+  border-radius: 999px;
+}
+/* Coloured round thumb. */
+.brightness-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-main-solid);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+.brightness-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-main-solid);
+  border: 2px solid #fff;
+}
+
+/* Power toggle inside the panel; dimmed when the panel is off. */
+.brightness-menu-power.powered-off {
+  opacity: 0.45;
+}
+
+.top-panel {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  gap: 24px;
+  /* Fixed chrome: stays put while the icon grid below scrolls. */
+  flex-shrink: 0;
+}
+
+/* The clear button floats over the image's bottom edge (see .clearSelection-action),
+   so the panel needs no reserved space and the content below doesn't shift. */
+
+/* Reusable circular icon button (play/pause, clear-selection, and the coloured "set" button). */
+.iconButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.1); /* transparent grey circle */
+  color: #fff; /* white glyph */
+  font-size: 24px;
+  /* plain, filled, bold glyphs */
+  font-variation-settings:
+    "FILL" 1,
+    "wght" 700,
+    "GRAD" 0,
+    "opsz" 24;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    filter 0.15s ease;
+}
+
+.iconButton:hover {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.iconButton:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Coloured variant — the "set / apply" button. */
+.iconButton--accent {
+  background: #2cde73;
+  color: #fff;
+}
+
+.iconButton--accent:hover {
+  background: #2cde73;
+  filter: brightness(0.95);
+}
+
+.iconButton--accent:disabled:hover {
+  filter: none;
+}
+
+/* New image + its clear (x) button. The button floats over the image's bottom edge (absolute)
+   so it doesn't add height to the column — keeping the new and current images horizontally
+   aligned and leaving the content below unshifted. */
+.selectedColumn {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.selectedColumn .clearSelection-action {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  /* Pull the button up so it straddles the bottom edge of the image, sitting close to it. */
+  transform: translate(-50%, -50%);
+}
+
+.catIcons {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  flex-grow: 1;
+  /* Take the remaining column height and let the inner grid own the scroll: min-height:0 allows
+     this flex item to shrink below its content so .iconPreviewPage's overflow actually engages,
+     instead of the whole panel/page growing. */
+  min-height: 0;
+  overflow: hidden;
+}
+
+.iconPreviewPage {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  align-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  overflow-y: auto;
+  padding: 12px;
+  flex-grow: 1;
+  /* Bounded so it scrolls internally rather than stretching .catIcons. */
+  min-height: 0;
+}
+
+.iconPreview {
+  display: grid;
+  gap: 3px;
+  box-shadow: 0px 0px 12px 4px rgba(0, 0, 0, 0.35);
+  background: linear-gradient(#383838, #181818);
+  border-radius: 12px;
+  margin: 4px;
+}
+
+.iconPreview-small {
+  grid-template-columns: repeat(8, var(--pixel-s));
+  grid-template-rows: repeat(8, var(--pixel-s));
+  padding: var(--pixel-s);
+}
+
+.iconPreview-medium {
+  grid-template-columns: repeat(8, var(--pixel-m));
+  grid-template-rows: repeat(8, var(--pixel-m));
+  padding: var(--pixel-m);
+}
+
+/* Selection highlight — outline/box-shadow only, so it never shifts the grid layout. */
+.iconPreview {
+  cursor: pointer;
+  transition:
+    box-shadow 0.15s ease,
+    transform 0.15s ease;
+}
+
+.iconPreview.selected {
+  outline: 3px solid var(--color-main);
+  outline-offset: 3px;
+  box-shadow: 0px 0px 16px 6px var(--color-main);
+  transform: scale(1.04);
+}
+
+.searchBarWrapper {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  margin: 4px 0px 8px 0px;
+  flex-shrink: 0;
+}
+
+.searchBarField {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: min(480px, 80%);
+  /* Subtle at rest; comes fully to life on focus. */
+  opacity: 0.5;
+  transition: opacity 0.2s ease;
+}
+
+.searchBarField:focus-within {
+  opacity: 1;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 1.1rem;
+  color: #bdbdbd;
+  font-size: 1.3rem;
+  pointer-events: none; /* decorative — clicks go to the input */
+}
+
+.searchBar {
+  width: 100%;
+  /* Extra padding leaves room for the search icon (left) and the clear x (right). */
+  padding: 0.75rem 3rem 0.75rem 2.9rem;
+  border: 1px #ededed solid;
+  border-radius: 999px; /* fully rounded left/right ends (pill) */
+  background: white;
+  outline: none;
+  transition:
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.searchBar:focus {
+  border-color: var(--color-main);
+  /* Same layered shadow as the category selector, revealed only on focus. */
+  box-shadow:
+    2.8px 2.8px 2.2px rgba(0, 0, 0, 0.02),
+    6.7px 6.7px 5.3px rgba(0, 0, 0, 0.028),
+    12.5px 12.5px 10px rgba(0, 0, 0, 0.035),
+    22.3px 22.3px 17.9px rgba(0, 0, 0, 0.042),
+    41.8px 41.8px 33.4px rgba(0, 0, 0, 0.05),
+    100px 100px 80px rgba(0, 0, 0, 0.07);
+}
+
+/* Match the category buttons' typography: they set no font, so they use the browser's
+   default form-control font. The search field does the same by not overriding font-family
+   or font-size (the placeholder inherits the input's font automatically). */
+
+.searchClear {
+  position: absolute;
+  right: 0.6rem;
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: #bdbdbd;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0.35rem 0.5rem;
+}
+
+.searchClear:hover {
+  color: var(--color-main);
+}
+
+.catNavBarWrapper {
+  display: flex;
+  margin: 32px 0px 32px 0px;
+  /* Fixed chrome: stays put while the icon grid below scrolls. */
+  flex-shrink: 0;
+}
+
+.catNavBar {
+  --bg-offset: 0%;
+  display: flex;
+  border-radius: 0.5rem;
+  overflow: scroll;
+  position: relative;
+  background: white;
+  border: 1px #ededed solid;
+  box-shadow:
+    2.8px 2.8px 2.2px rgba(0, 0, 0, 0.02),
+    6.7px 6.7px 5.3px rgba(0, 0, 0, 0.028),
+    12.5px 12.5px 10px rgba(0, 0, 0, 0.035),
+    22.3px 22.3px 17.9px rgba(0, 0, 0, 0.042),
+    41.8px 41.8px 33.4px rgba(0, 0, 0, 0.05),
+    100px 100px 80px rgba(0, 0, 0, 0.07);
+}
+
+.catNavBarWrapper {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+}
+
+.catNavBar > button {
+  width: 150px;
+  border: none;
+  padding: 0.75rem 1.5rem;
+  background: transparent;
+  cursor: pointer;
+  /* Display-only: category names are stored lowercase (used for matching); show them capitalized. */
+  text-transform: capitalize;
+}
+
+.catNavBar > button:not(:last-of-type) {
+  border-right: 1px solid #eee;
+}
+
+.currentIconPreview {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
+  margin-bottom: 24px;
+  position: relative;
+}
+
+/* Saving to AWS: dim the current icon and float a spinner over it (no full-screen blank). */
+.currentIconPreview.saving .iconPreview {
+  opacity: 0.35;
+  transition: opacity 0.2s ease;
+}
+
+/* Powered off: the last icon stays visible (frozen on frame 0) but with its colours dimmed
+   down, signalling the panel is dark. */
+.currentIconPreview.poweredOff .iconPreview {
+  filter: brightness(0.4) saturate(0.7);
+  transition: filter 0.2s ease;
+}
+
+.currentIconPreview.saving .sk-pulse {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  /* Centre via negative margins, not transform: the sk-pulse keyframes animate
+     `transform` (scale), which would override translate(-50%, -50%) and knock the
+     spinner off-centre over the image while it pulses. */
+  margin-top: calc(var(--sk-size) / -2);
+  margin-left: calc(var(--sk-size) / -2);
+}
+
+/* In-grid loading spinner for category / page changes. */
+.iconPreviewPage > .sk-pulse {
+  margin: auto;
+}
+
+/* Infinite-scroll sentinel: always the last child of the grid (what the IntersectionObserver
+   watches to load the next slice) and the home of the "loading more" spinner. It spans the full
+   grid width so it sits below the tiles rather than squeezing into a flex/grid cell. */
+.iconPreviewSentinel {
+  flex-basis: 100%;
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 0;
+}
+.iconPreviewSentinel.loading { min-height: 48px; }
+.iconPreviewSentinel > .sk-pulse { display: none; }
+.iconPreviewSentinel.loading > .sk-pulse { display: block; }
+
+.icon-cell-small {
+  width: var(--pixel-s);
+  height: var(--pixel-s);
+}
+
+.icon-cell-medium {
+  width: var(--pixel-m);
+  height: var(--pixel-m);
+}
+
+.icon-cell-hidden {
+  opacity: 0;
+}
+
+/* =====================================================================================
+   Shared additions for the standalone web app (8x8-ui).
+   These are additive and (except the active-category pill) only take effect at small
+   widths, so the full-screen MagicMirror rendering is unaffected.
+   ===================================================================================== */
+
+/* Active-category indicator. The MM build applied the `currentCatNav-action` class but
+   defined no style for it; give it a clear active pill so the web app shows the current
+   category (also a small, harmless improvement for the mirror). */
+.catNavBar > button.currentCatNav-action {
+  background: var(--color-main);
+  color: #0a3d20;
+  font-weight: 600;
+}
+
+/* --- Browse-page scaffold (desktop/mirror keep today's inline layout) ------------------
+   The DOM now groups the search bar, category nav, and icon grid inside `.browsePanel`,
+   placed after the top panel. On desktop the wrapper dissolves (`display:contents`) so its
+   children become direct flex items of `.MM8x8` again, and `order` on the search lifts it
+   back above the top panel — restoring the original order (search -> current image ->
+   categories -> grid). The mobile-only chrome (Browse pill + page header) stays hidden. */
+.browsePanel,
+.browseTopRow { display: contents; }
+.searchBarWrapper { order: -1; }
+/* Scope with .MM8x8 so these stay hidden on desktop even if a host re-declares `.iconButton`
+   after this file (e.g. a stale MMM-8x8.css duplicate on the MagicMirror) — otherwise that
+   `.iconButton { display: flex }` would un-hide the close button between the image and categories. */
+.MM8x8 .browseTrigger,
+.MM8x8 .browseClose { display: none; }
+
+/* --- Responsive layer: phones / narrow viewports --------------------------------------
+   MM's panel is tuned for a big wall-mounted screen (40px padding, 150px category buttons,
+   24px "medium" cells). Tighten everything for small screens so the UI is comfortable on a
+   phone while the desktop/mirror layout stays exactly as before. */
+@media (max-width: 640px) {
+  .MM8x8 {
+    padding: 16px 12px;
+    /* Dynamic viewport unit so mobile browser chrome doesn't clip the panel. The base rule sets
+       `height: 100vh !important`, so this needs !important to win; border-box keeps the 16px padding
+       INSIDE that height instead of adding to it — otherwise the panel overflows the viewport by
+       ~32px and the bottom-anchored Browse pill falls off the screen. */
+    height: 100dvh !important;
+    box-sizing: border-box;
+  }
+
+  /* Smaller LEDs so a full 8x8 preview + several per row fit a narrow screen. */
+  :root {
+    --pixel-s: 9px;
+    --pixel-m: 20px;
+  }
+
+  .top-panel { gap: 14px; }
+  .currentIconPreview { margin: 14px 0; }
+
+  .catNavBarWrapper { margin: 18px 0; }
+  /* All buttons share the active weight (600) so selecting a category doesn't bolden-and-widen it,
+     which was shifting the row. The active one is distinguished by the green fill, not weight. */
+  .catNavBar > button { width: auto; padding: 0.6rem 1rem; font-size: 0.9rem; font-weight: 600; }
+
+  .searchBarField { width: 100%; }
+
+  .iconPreviewPage { gap: 8px; padding: 8px; }
+
+  /* Keep the brightness popup on-screen (don't let it overflow the right edge). */
+  .brightness-action { margin: 20px; }
+  .brightness-menu { top: 72px; right: 20px; transform: none; }
+
+  /* ---- Mobile main page: just the current/selected image, centered, + a Browse pill ----
+     The search, categories, and icon grid move off this page into the browse overlay below. */
+  .top-panel { flex: 1 1 auto; padding-bottom: 84px; }
+
+  /* New image selected: stack it over the current one (new top, current bottom) with the
+     apply button between them, its arrow rotated to point down from new -> current. */
+  .top-panel.has-selection { flex-direction: column; gap: 18px; }
+  .top-panel.has-selection .upload-action { transform: rotate(90deg); }
+  /* Clear-x (deselect) is centred on the new image's top-right corner, so it half-covers the image
+     (the top and right edges each bisect the button). Offsets = the image's margins inside the
+     column (14px currentIconPreview + 4px iconPreview = 18px top; 4px right). */
+  .top-panel.has-selection .selectedColumn .clearSelection-action {
+    top: 18px;
+    right: 4px;
+    left: auto;
+    transform: translate(50%, -50%);
+    z-index: 2;
+  }
+
+  /* Bottom-center pill that opens the browse page. (.MM8x8-scoped to match the stronger desktop
+     hide rule above so it still wins here.) */
+  .MM8x8 .browseTrigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    /* Fixed to the viewport (not the panel) so it always sits above the bottom edge regardless of
+       the panel's height, and clears the phone's home indicator via the safe-area inset. */
+    position: fixed;
+    left: 50%;
+    bottom: calc(20px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: 10;
+    padding: 12px 22px;
+    border: none;
+    border-radius: 999px;
+    background: #2cde73;
+    color: #0a3d20;
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.10),
+      0 10px 28px rgba(44, 222, 115, 0.35);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+  }
+  .browseTrigger:hover { filter: brightness(0.97); }
+  .browseTrigger:active { transform: translateX(-50%) scale(0.97); }
+  .browseTrigger-icon { font-size: 1.3rem; }
+
+  /* ---- Browse page: full-screen overlay sliding up from the bottom ---------------------- */
+  .browsePanel {
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: #fff;
+    /* 20px top/sides so the close button in the top row lines up with the brightness button. */
+    padding: 20px 20px calc(12px + env(safe-area-inset-bottom));
+    transform: translateY(100%);
+    transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+  .MM8x8.browse-open .browsePanel { transform: translateY(0); }
+  /* Undo the desktop lift so the page header stays first inside the overlay. */
+  .searchBarWrapper { order: 0; }
+
+  /* Top row: search fills it, the close button sits at the right (same corner as brightness). */
+  .browseTopRow {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    flex: 0 0 auto;
+    margin-bottom: 8px;
+  }
+  .browseTopRow .searchBarWrapper { flex: 1; margin: 0; }
+  /* Close button: default icon-button look = identical style/size to the brightness button.
+     (.MM8x8-scoped to match the stronger desktop hide rule.) */
+  .MM8x8 .browseClose { display: flex; flex: 0 0 auto; }
+
+  /* Browse grid: smaller LEDs laid out in a tidy grid, lazy-loading more rows as the user scrolls
+     the overlay. Column count is dynamic: `auto-fill` packs as many tiles as the width allows, each
+     at least one LED-preview wide (~100px at --pixel-s: 8px), so narrow phones show ~2-3 columns and
+     wider screens show more. */
+  .browsePanel { --pixel-s: 8px; }
+  .browsePanel .iconPreviewPage {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+    justify-items: center;
+    align-content: start;
+    gap: 10px;
+  }
+}
+
+/* Very small phones: shrink the medium (current/selected) preview a touch more. */
+@media (max-width: 380px) {
+  :root { --pixel-m: 17px; --pixel-s: 8px; }
+}
