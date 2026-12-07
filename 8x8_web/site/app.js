@@ -38,7 +38,7 @@
       powerOn: function () { return post('/power', { power: 'on' }); },
       powerOff: function () { return post('/power', { power: 'off' }); },
       setBrightness: function (level) { return post('/brightness', { brightness: level }); },
-      setSchedule: function (wakeMinute, sleepMinute, refreshMinute) { return post('/schedule', { wakeMinute: wakeMinute, sleepMinute: sleepMinute, refreshMinute: refreshMinute }); }
+      setSchedule: function (wakeMinute, sleepMinute, refreshMinute, timezone) { return post('/schedule', { wakeMinute: wakeMinute, sleepMinute: sleepMinute, refreshMinute: refreshMinute, timezone: timezone }); }
     };
   }
 

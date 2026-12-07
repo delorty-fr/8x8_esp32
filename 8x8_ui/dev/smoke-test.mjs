@@ -171,6 +171,26 @@ const app = window.ESP8x8.createApp(window.document.getElementById('root'), api,
   await sleep(600);  // let the debounced setSchedule/setBrightness writes flush to the mock before teardown
   check('refresh persisted to backend', app.prop.refreshMinute === 1);
   check('brightness persisted to backend', app.prop.brightness === 1);
+
+  // 11. timezone stamping: a WAKE/SLEEP edit stamps the device with the editing browser's zone (as a
+  // POSIX rule); a REFRESH-only edit must NOT touch the timezone. Spy on the adapter to see the tz arg.
+  const tz = app.browserPosixTz();
+  check('browser timezone derived as POSIX rule', typeof tz === 'string' && /^[A-Za-z0-9+:,.\/_ -]{1,48}$/.test(tz));
+  const cur = await api.getCurrentIcon();
+  check('wake/sleep write stamped the browser timezone', cur.timezone === tz);
+
+  let sentTz = '__unset__';
+  const origSetSchedule = api.setSchedule;
+  api.setSchedule = function (w, s, r, t) { sentTz = t; return origSetSchedule(w, s, r, t); };
+
+  app.commitRefresh(app.prop.refreshMinute + 1);   // refresh-only edit
+  await sleep(600);
+  check('refresh-only write does NOT send a timezone', sentTz === undefined);
+
+  app.commitSchedule(app.prop.wakeMinute - 15, app.prop.sleepMinute);   // wake edit
+  await sleep(600);
+  check('wake edit sends the browser timezone', sentTz === tz);
+  api.setSchedule = origSetSchedule;
   app.destroy();
   const failed = results.filter((r) => !r.ok);
   console.log('\n' + (results.length - failed.length) + '/' + results.length + ' checks passed');

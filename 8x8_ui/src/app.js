@@ -82,7 +82,9 @@
       _searchDebounce: null,
       _scheduleOutsideClick: null,
       _scheduleCommitTimer: null,
+      _scheduleStampTz: false,   // latched across a debounce batch: did a wake/sleep edit occur? (stamps tz)
       _brightnessCommitTimer: null,
+      _posixTz: undefined,   // memoised POSIX TZ for the browser's zone (computed on first schedule write)
       _holdTimer: null,
       _holdRepeat: null,
       _timer: null
@@ -186,15 +188,89 @@
       app.updateScheduleMenu();
       app._sendBrightness();
     };
+    // The device evaluates the wake/sleep window against its own clock, so it needs the TIMEZONE of
+    // whoever set the schedule. The firmware's newlib tzset only understands a POSIX TZ string (e.g.
+    // "EST5EDT,M3.2.0,M11.1.0"), not an IANA name, so derive one from the browser's zone: probe the
+    // UTC offset across the year to find the standard/DST offsets and the two transition dates, then
+    // format them as POSIX Mm.w.d rules. Abbreviations are placeholders ('STD'/'DST') — only the
+    // offsets + rules drive the clock math, and letters keep the string inside the API's charset.
+    // Computed once per session (the zone doesn't change); null if it can't be derived.
+    app.browserPosixTz = function () {
+      if (app._posixTz !== undefined) return app._posixTz;
+      app._posixTz = null;
+      try {
+        var zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        var year = new Date().getUTCFullYear();
+        // minutes EAST of UTC (local − UTC) at a given instant.
+        var eastAt = function (ms) {
+          var dtf = new Intl.DateTimeFormat('en-US', {
+            timeZone: zone, hour12: false,
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', second: '2-digit'
+          });
+          var p = {};
+          dtf.formatToParts(new Date(ms)).forEach(function (x) { if (x.type !== 'literal') p[x.type] = x.value; });
+          var asUTC = Date.UTC(+p.year, +p.month - 1, +p.day, (+p.hour) % 24, +p.minute, +p.second);
+          return Math.round((asUTC - ms) / 60000);
+        };
+        // POSIX offset string (west-positive, sign flipped from east).
+        var off = function (eastMin) {
+          var w = -eastMin, sign = w < 0 ? '-' : '';
+          w = Math.abs(w);
+          var mm = w % 60;
+          return sign + Math.floor(w / 60) + (mm ? ':' + (mm < 10 ? '0' + mm : mm) : '');
+        };
+        var jan = eastAt(Date.UTC(year, 0, 1, 12)), jul = eastAt(Date.UTC(year, 6, 1, 12));
+        var stdE = Math.min(jan, jul), dstE = Math.max(jan, jul);   // DST = clock forward = more east
+        if (stdE === dstE) { app._posixTz = 'STD' + off(stdE); return app._posixTz; }   // no DST
+        // Scan the year for the two offset changes (day granularity, refined to the hour).
+        var DAY = 86400000, trans = [], prev = eastAt(Date.UTC(year, 0, 1));
+        for (var d = 1; d <= 366; d++) {
+          var t = Date.UTC(year, 0, 1) + d * DAY;
+          if (new Date(t).getUTCFullYear() !== year) break;
+          var cur = eastAt(t);
+          if (cur !== prev) {
+            var at = t - DAY;
+            for (var h = 1; h <= 24; h++) { if (eastAt(t - DAY + h * 3600000) === cur) { at = t - DAY + h * 3600000; break; } }
+            trans.push({ east: cur, at: at, prevEast: prev });
+            prev = cur;
+          }
+        }
+        // Describe a transition instant as a POSIX Mm.w.d[/h] rule in local wall-clock terms.
+        var rule = function (tr) {
+          var l = new Date(tr.at + tr.prevEast * 60000);   // wall clock the instant before the change
+          var month = l.getUTCMonth() + 1, dom = l.getUTCDate(), dow = l.getUTCDay();
+          var dim = new Date(Date.UTC(year, month, 0)).getUTCDate();
+          var week = (dom + 7 > dim) ? 5 : Math.ceil(dom / 7);   // 5 = "last" occurrence
+          var hr = l.getUTCHours();
+          return 'M' + month + '.' + week + '.' + dow + (hr === 2 ? '' : '/' + hr);   // 02:00 is the POSIX default
+        };
+        var spring = null, fall = null;
+        trans.forEach(function (tr) {
+          if (tr.east === dstE && !spring) spring = tr;
+          if (tr.east === stdE && !fall) fall = tr;
+        });
+        if (!spring || !fall) { app._posixTz = 'STD' + off(stdE); return app._posixTz; }
+        app._posixTz = 'STD' + off(stdE) + 'DST' + off(dstE) + ',' + rule(spring) + ',' + rule(fall);
+      } catch (e) { app._posixTz = null; }
+      return app._posixTz;
+    };
+
     // Apply a schedule change optimistically (instant UI), then DEBOUNCE the network write so a burst
     // of taps or a press-and-hold collapses into a single backend call. wake/sleep (the on/off window)
     // and refreshMinute (the device re-check interval) share one debounced write that always ships the
-    // full current state, so bumping one never clobbers the other.
-    app._sendSchedule = function () {
+    // full current state, so bumping one never clobbers the other. Only a wake/sleep edit stamps the
+    // device TIMEZONE with the editing browser's zone (the window is evaluated in that user's local
+    // time); a refresh-only change must NOT relocate the timezone, so it leaves the stored tz alone.
+    // `stampTz` latches across a debounce batch — if any edit in the batch touched wake/sleep, send it.
+    app._sendSchedule = function (stampTz) {
+      if (stampTz) app._scheduleStampTz = true;
       if (app._scheduleCommitTimer) clearTimeout(app._scheduleCommitTimer);
       app._scheduleCommitTimer = setTimeout(function () {
         app._scheduleCommitTimer = null;
-        api.setSchedule(app.prop.wakeMinute, app.prop.sleepMinute, app.prop.refreshMinute)
+        var tz = app._scheduleStampTz ? app.browserPosixTz() : undefined;
+        app._scheduleStampTz = false;
+        api.setSchedule(app.prop.wakeMinute, app.prop.sleepMinute, app.prop.refreshMinute, tz)
           .then(app._onSchedule).catch(app._onError);
       }, 500);
     };
@@ -202,12 +278,12 @@
       app.prop.wakeMinute = app.snapMinute(wakeMinute);
       app.prop.sleepMinute = app.snapMinute(sleepMinute);
       app.updateScheduleMenu();
-      app._sendSchedule();
+      app._sendSchedule(true);    // wake/sleep edit -> stamp the browser timezone
     };
     app.commitRefresh = function (refreshMinute) {
       app.prop.refreshMinute = app.snapRefresh(refreshMinute);
       app.updateScheduleMenu();
-      app._sendSchedule();
+      app._sendSchedule(false);   // refresh-only edit -> leave the device timezone untouched
     };
 
     // --- response handlers (1:1 with MM's socketNotificationReceived branches) --------------------

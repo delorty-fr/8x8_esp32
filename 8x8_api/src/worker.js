@@ -260,7 +260,9 @@ async function handlePost(request, env) {
   }
 
   // Remote on/off schedule (wakeMinute/sleepMinute) + re-check interval (refreshMinute). Any subset may
-  // be present; the others keep their current value. Keeps power + icon + brightness + timezone.
+  // be present; the others keep their current value. Keeps power + icon + brightness. An optional
+  // `timezone` (POSIX TZ rule) rides along — the UI sends the editing browser's zone so the window is
+  // evaluated in that user's local time — and overrides the stored tz when valid, else it's preserved.
   if (requestBody && (requestBody.wakeMinute != null || requestBody.sleepMinute != null || requestBody.refreshMinute != null)) {
     const stored = await getConfigValue(env);
     const current = resolveSchedule(stored);
@@ -273,9 +275,11 @@ async function handlePost(request, env) {
       s != null && w == null   // which field the caller changed drives which one yields
     );
     const refreshMinute = r != null ? r : current.refreshMinute;
+    const tz = requestBody.timezone != null ? sanitizeTz(requestBody.timezone) : null;
+    const timezone = tz != null ? tz : resolveTimezone(stored);
     const name = resolveIconRefName(stored);
     const off = isPoweredOff(stored);
-    await updateDisplayedIcon(env, JSON.stringify({ power: off ? 'off' : 'on', iconRef: name, brightness: resolveBrightnessLevel(stored), ...schedule, refreshMinute, timezone: resolveTimezone(stored) }));
+    await updateDisplayedIcon(env, JSON.stringify({ power: off ? 'off' : 'on', iconRef: name, brightness: resolveBrightnessLevel(stored), ...schedule, refreshMinute, timezone }));
     return json({ ok: true });
   }
 

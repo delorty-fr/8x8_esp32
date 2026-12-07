@@ -218,6 +218,24 @@ test('POST refreshMinute: clamps 1..60, independent of wake/sleep, reflected in 
   assert.equal(cur.refreshMinute, 1);
 });
 
+test('POST schedule with timezone: stamps tz alongside the window, drops garbage, else preserves', async () => {
+  const env = freshEnv('mona', 3);
+  // a window write carrying a valid POSIX tz stores it
+  assert.equal((await call(env, 'POST', 'https://w/', { wakeMinute: 480, sleepMinute: 1320, timezone: 'CET-1CEST,M3.5.0,M10.5.0/3' })).status, 200);
+  let cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.timezone, 'CET-1CEST,M3.5.0,M10.5.0/3');
+  assert.equal((await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n')[2], 'CET-1CEST,M3.5.0,M10.5.0/3');
+  // garbage tz on a window write is ignored (not stored), the valid window still applies
+  assert.equal((await call(env, 'POST', 'https://w/', { wakeMinute: 450, timezone: 'bad\nzone' })).status, 200);
+  cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.wakeMinute, 450);
+  assert.equal(cur.timezone, 'CET-1CEST,M3.5.0,M10.5.0/3');   // kept the previous valid tz
+  // a window write with no tz field preserves the stored tz
+  await call(env, 'POST', 'https://w/', { refreshMinute: 10 });
+  cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.timezone, 'CET-1CEST,M3.5.0,M10.5.0/3');
+});
+
 test('refreshMinute survives brightness / power / window / icon writes', async () => {
   const env = freshEnv('mona', 3);
   await call(env, 'POST', 'https://w/', { refreshMinute: 15 });

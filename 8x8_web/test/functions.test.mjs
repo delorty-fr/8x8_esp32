@@ -188,5 +188,12 @@ test('POST /api/schedule validates window 0..1439 + refresh 1..60 and forwards t
     const refreshOnly = await schedule({ request: req('https://x/api/schedule', { method: 'POST', body: JSON.stringify({ refreshMinute: 5 }) }), env: env() });
     assert.equal(refreshOnly.status, 200);
     assert.deepEqual(JSON.parse(calls[1].init.body), { refreshMinute: 5 });
+    // a valid POSIX timezone rides along with the window; garbage is dropped (window still forwarded)
+    const withTz = await schedule({ request: req('https://x/api/schedule', { method: 'POST', body: JSON.stringify({ wakeMinute: 500, timezone: 'EST5EDT,M3.2.0,M11.1.0' }) }), env: env() });
+    assert.equal(withTz.status, 200);
+    assert.deepEqual(JSON.parse(calls[2].init.body), { wakeMinute: 500, timezone: 'EST5EDT,M3.2.0,M11.1.0' });
+    const badTz = await schedule({ request: req('https://x/api/schedule', { method: 'POST', body: JSON.stringify({ wakeMinute: 500, timezone: 'bad\nzone' }) }), env: env() });
+    assert.equal(badTz.status, 200);
+    assert.deepEqual(JSON.parse(calls[3].init.body), { wakeMinute: 500 });
   });
 });

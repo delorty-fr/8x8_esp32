@@ -460,6 +460,11 @@
   margin-bottom: 24px;
   position: relative;
 }
+/* The current image isn't clickable (unlike the browse-grid previews it shares .iconPreview with),
+   so show the default arrow cursor instead of the pointer hand on hover. */
+.currentIconPreview .iconPreview {
+  cursor: default;
+}
 
 /* Saving to AWS: dim the current icon and float a spinner over it (no full-screen blank). */
 .currentIconPreview.saving .iconPreview {
