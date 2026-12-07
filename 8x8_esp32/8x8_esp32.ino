@@ -12,7 +12,7 @@
 #define MATRIX_HEIGHT 8
 #define NUM_LEDS      MATRIX_WIDTH*MATRIX_HEIGHT
 
-#define WIFI_STATUS_LED 0   // pixel index: WiFi connection status
+#define WIFI_STATUS_LED     0   // pixel index: WiFi connection status
 #define BACKEND_STATUS_LED  1   // pixel index: backend fetch status
 
 #define MAX_POWER_MA     200    // default LED power budget (mA @ 5V); brightness overrides it per-fetch
@@ -20,7 +20,7 @@
                                 // storage = MAX_FRAMES * 192 B; competes with TLS heap at fetch time
 #define DEFAULT_FRAME_MS 100    // per-frame delay when the icon has none
 #define REFRESH_MS       60000  // how often to re-check the current config/icon ref
-#define FETCH_ATTEMPTS   3      // retries per fetch (first request after connect often fails)
+#define FETCH_ATTEMPTS   10     // retries per fetch (first request after connect often fails)
 #define FETCH_RETRY_MS   1500   // delay between fetch attempts
 #define FAIL_RETRY_MS    5000   // wait before retrying loop() after a failed fetch
 
