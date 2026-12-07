@@ -1,6 +1,6 @@
 /* Headless smoke test for the shared 8x8-ui core: drives the whole flow (load -> grid -> paginate
-   -> search -> select -> set -> power -> brightness) against the mock adapter via jsdom, asserting
-   the DOM reflects each step. Run: npm test (from the 8x8-ui dir). */
+   -> search -> select -> set -> schedule -> brightness incl. off) against the mock adapter via jsdom,
+   asserting the DOM reflects each step. Run: npm test (from the 8x8-ui dir). */
 import { JSDOM } from 'jsdom';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -109,7 +109,7 @@ const app = window.ESP8x8.createApp(window.document.getElementById('root'), api,
   check('current icon updated after set', app.prop.currentIcon.name === selName);
   check('selection cleared after set', app.prop.selectedIcon == null && !q('.iconPreview.selected'));
 
-  // 6. settings popup: wake/sleep + refresh + brightness + power all live here now.
+  // 6. settings popup: wake/sleep + refresh + brightness (incl. off) all live here now.
   check('settings menu seeded from current icon', app.prop.wakeMinute === 480 && app.prop.sleepMinute === 1320);
   q('.schedule-action').click();
   await sleep(5);
@@ -147,30 +147,28 @@ const app = window.ESP8x8.createApp(window.document.getElementById('root'), api,
   check('refresh up wraps 60 -> 1m', app.prop.refreshMinute === 1 && q('.ga-rtime').textContent === '1m');
   check('refresh chevrons never disable', q('.ga-rup').disabled === false && q('.ga-rdown').disabled === false);
 
-  // 9. brightness stepper (4th column): seeded High(3), steps Low/Med/High, wraps 1<->3.
+  // 9. brightness stepper (4th column): seeded High(3), steps down through Med/Low/Off, wraps 0<->3.
+  // Level 0 ("Off") is the folded-in power toggle: it dims the preview; the chevrons never disable.
   check('brightness seeded High', app.prop.brightness === 3 && q('.ga-btime').textContent === 'High');
   q('.ga-bdown').click();
   check('brightness down -> Med', app.prop.brightness === 2 && q('.ga-btime').textContent === 'Med');
   q('.ga-bdown').click();
   check('brightness down -> Low', app.prop.brightness === 1 && q('.ga-btime').textContent === 'Low');
-  q('.ga-bdown').click();   // Low -> wrap to High
-  check('brightness down wraps Low -> High', app.prop.brightness === 3 && q('.ga-btime').textContent === 'High');
-  q('.ga-bup').click();     // High -> wrap to Low
-  check('brightness up wraps High -> Low', app.prop.brightness === 1 && q('.ga-btime').textContent === 'Low');
-
-  // 10. power toggle (last column): off dims the preview + disables the brightness chevrons; on restores.
-  q('.schedule-power').click();
-  await until(() => app.prop.isPoweredOff === true, 'power off');
-  check('power off reflected', app.prop.isPoweredOff && !!q('.currentIconPreview.poweredOff'));
-  check('power button shows off state', q('.schedule-power').classList.contains('powered-off'));
-  check('brightness chevrons disabled while off', q('.ga-bup').disabled === true && q('.ga-bdown').disabled === true);
-  q('.schedule-power').click();
-  await until(() => app.prop.isPoweredOff === false, 'power on');
-  check('power on restores lit preview', !app.prop.isPoweredOff && !q('.currentIconPreview.poweredOff'));
+  q('.ga-bdown').click();   // Low -> Off (panel off)
+  await until(() => app.prop.isPoweredOff === true, 'brightness -> Off');
+  check('brightness down -> Off dims preview', app.prop.brightness === 0 && q('.ga-btime').textContent === 'Off' &&
+    app.prop.isPoweredOff && !!q('.currentIconPreview.poweredOff'));
+  check('brightness chevrons never disable', q('.ga-bup').disabled === false && q('.ga-bdown').disabled === false);
+  q('.ga-bdown').click();   // Off -> wrap to High
+  await until(() => app.prop.isPoweredOff === false, 'brightness wraps Off -> High');
+  check('brightness down wraps Off -> High (lit)', app.prop.brightness === 3 && q('.ga-btime').textContent === 'High' &&
+    !app.prop.isPoweredOff && !q('.currentIconPreview.poweredOff'));
+  q('.ga-bup').click();     // High -> wrap to Off
+  check('brightness up wraps High -> Off', app.prop.brightness === 0 && q('.ga-btime').textContent === 'Off');
 
   await sleep(600);  // let the debounced setSchedule/setBrightness writes flush to the mock before teardown
   check('refresh persisted to backend', app.prop.refreshMinute === 1);
-  check('brightness persisted to backend', app.prop.brightness === 1);
+  check('brightness persisted to backend', app.prop.brightness === 0);
 
   // 11. timezone stamping: a WAKE/SLEEP edit stamps the device with the editing browser's zone (as a
   // POSIX rule); a REFRESH-only edit must NOT touch the timezone. Spy on the adapter to see the tz arg.

@@ -1,8 +1,8 @@
 # 8x8_web — web control for the 8x8 LED matrix
 
 A standalone, mobile-first web app to operate the physical 8x8 RGB LED panel: **browse / search /
-paginate** the icon catalog, **set** the current icon, toggle **power**, and change **brightness** —
-the same job as the MagicMirror `MMM-8x8` picker, but hosted on **Cloudflare** and behind
+paginate** the icon catalog, **set** the current icon, and change **brightness** (level **0 = off**,
+so brightness also gates power) — the same job as the MagicMirror `MMM-8x8` picker, but hosted on **Cloudflare** and behind
 **Google login (Cloudflare Access)**.
 
 ## Architecture
@@ -40,7 +40,7 @@ The UI itself is the shared `8x8_ui` vanilla-JS core, which lives first-party in
 ```
 site/            authored static files: index.html + app.js (the fetch adapter that implements the 8x8_ui api)
 worker/index.js  Worker entry: serves static ASSETS and routes /api/* to the handlers below
-functions/api/   per-route handlers: categories, category-details, icons, search, current, set, power, brightness
+functions/api/   per-route handlers: categories, category-details, icons, search, current, set, brightness
 lib/common.js    shared helpers: JSON responses, D1 row→icon, pagination bounds, proxyBackend (→ 8x8-api)
 ../8x8_ui        shared UI source (renderer + view/flow + styles + fonts) — build copies it into public/vendor/
 scripts/build.mjs       assembles everything into public/ (what the Worker serves) — no bundler
@@ -81,7 +81,7 @@ cd 8x8_esp32/8x8_web                   # run everything below from the web app f
 npm install
 npm run build
 printf 'BACKEND_URL="https://8x8-api.<your_subdomain>.workers.dev"\nBACKEND_API_KEY="<the 8x8-api key>"\n' > .dev.vars
-npx wrangler@latest dev --remote      # http://localhost:8787 — browse, Set, power, brightness all work
+npx wrangler@latest dev --remote      # http://localhost:8787 — browse, Set, brightness (incl. off) all work
 ```
 
 **Shortcut:** once `.dev.vars` exists, `./run_locally.sh` runs both steps in one go. It builds with
@@ -149,7 +149,7 @@ Open **https://8x8.<your_subdomain>.workers.dev** → you're redirected to Cloud
 
 - the current icon is shown at the top; browse/search/paginate the catalog below;
 - tap an icon then **Set** to push it to the panel;
-- use the top-right control for **power** on/off and **brightness** (1–3).
+- use the top-right control for **brightness** — a 4-level cycle **Off (0) → Low → Med → High**, where **Off** turns the panel off.
 
 Changes made here, from the MagicMirror picker, and the physical panel all stay in sync — they share
 the same `8x8-api` backend + D1 config.

@@ -1,7 +1,7 @@
 # 8x8_ui
 
 Shared control UI for the WiFi **8x8 RGB LED matrix** — the paginated/searchable icon browser,
-current-icon preview, select → set flow, and the power/brightness popup. First-party source of truth
+current-icon preview, select → set flow, and the schedule/brightness popup. First-party source of truth
 in the `8x8_esp32` monorepo, consumed by two hosts:
 
 - **`8x8_web`** — the standalone, mobile-first web app (Cloudflare, behind Google login). Its
@@ -53,10 +53,9 @@ Every method returns a `Promise`. The UI never touches the network itself.
 | `getCategoryDetails(category)` | `{ iconsCount }` — total in the category (for pagination) |
 | `getCategoryIcons(category, startIndex, endIndex)` | `Icon[]` — that inclusive slice |
 | `search(query, category, startIndex, endIndex)` | `{ iconsCount, icons }` — matches; `category` may be `null` (all) |
-| `getCurrentIcon()` | `Icon & { poweredOff:boolean, brightness:1|2|3 }` |
+| `getCurrentIcon()` | `Icon & { poweredOff:boolean, brightness:0\|1\|2\|3 }` (`poweredOff` ⇔ `brightness === 0`) |
 | `setIcon(name)` | anything (resolve = success) |
-| `powerOn()` / `powerOff()` | anything |
-| `setBrightness(level)` | anything (`level` is 1–3) |
+| `setBrightness(level)` | anything (`level` is 0–3; **0 = off** — folds in the old power toggle) |
 
 A rejected promise shows the error state (re-enables controls for a retry).
 
@@ -72,7 +71,7 @@ A pixel is `null` (off), a `"rrggbb"` hex string, **or** a legacy `[r,g,b,a]` fl
 
 ```
 npm install          # jsdom (for the smoke test) only
-npm test             # headless flow test: load → grid → paginate → search → select → set → power → brightness
+npm test             # headless flow test: load → grid → paginate → search → select → set → schedule → brightness (incl. off)
 open dev/standalone.html   # eyeball it (mock backend; "Toggle phone width" checks the responsive layer)
 ```
 

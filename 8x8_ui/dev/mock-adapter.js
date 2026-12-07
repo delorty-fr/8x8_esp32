@@ -1,5 +1,5 @@
 /* In-memory mock of the 8x8-ui `api` adapter, backed by the real sample icons. Lets the whole UI
-   (browse / search / paginate / select->set / power / brightness) run locally with no backend, for
+   (browse / search / paginate / select->set / brightness incl. off) run locally with no backend, for
    development and verification. Exposes window.makeMockApi(). */
 (function (global) {
   'use strict';
@@ -30,10 +30,9 @@
     var catalog = buildCatalog();
     var categories = ['emoji', 'animals', 'flags', 'food', 'games', 'sport'];
 
-    // Backend state (mirrors the Lambda-backed config).
+    // Backend state (mirrors the api Worker config). brightness 0 = off (no separate power flag).
     var state = {
       currentName: 'pizza',
-      poweredOff: false,
       brightness: 3,
       wakeMinute: 480,   // 08:00
       sleepMinute: 1320, // 22:00
@@ -70,15 +69,13 @@
         return delay(latency).then(function () {
           var icon = iconByName(state.currentName);
           return Object.assign({}, icon, {
-            poweredOff: state.poweredOff, brightness: state.brightness,
+            poweredOff: state.brightness === 0, brightness: state.brightness,
             wakeMinute: state.wakeMinute, sleepMinute: state.sleepMinute,
             refreshMinute: state.refreshMinute, timezone: state.timezone
           });
         });
       },
-      setIcon: function (name) { return delay(latency).then(function () { state.currentName = name; state.poweredOff = false; return {}; }); },
-      powerOff: function () { return delay(latency).then(function () { state.poweredOff = true; return {}; }); },
-      powerOn: function () { return delay(latency).then(function () { state.poweredOff = false; return {}; }); },
+      setIcon: function (name) { return delay(latency).then(function () { state.currentName = name; return {}; }); },
       setBrightness: function (level) { return delay(latency).then(function () { state.brightness = level; return {}; }); },
       setSchedule: function (wakeMinute, sleepMinute, refreshMinute, timezone) {
         return delay(latency).then(function () {

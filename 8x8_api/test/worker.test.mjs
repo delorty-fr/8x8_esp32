@@ -33,7 +33,9 @@ const SER_FRAME = [
   ...Array.from({ length: 7 }, () => Array(8).fill(null))
 ];
 
-function freshEnv(currentName = 'mona', brightness = 3, power = 'on') {
+// `configValue` overrides the stored config JSON wholesale (used to seed legacy shapes); otherwise
+// the config is the current {iconRef, brightness} model.
+function freshEnv(currentName = 'mona', brightness = 3, configValue = undefined) {
   const db = new DatabaseSync(':memory:');
   db.exec('CREATE TABLE icons (file TEXT PRIMARY KEY, id INTEGER, name TEXT, name_lower TEXT, category TEXT, is_animation INTEGER, body TEXT);');
   db.exec('CREATE TABLE config (prop TEXT PRIMARY KEY, value TEXT);');
@@ -42,8 +44,8 @@ function freshEnv(currentName = 'mona', brightness = 3, power = 'on') {
   const monaBody = { icons: [Array.from({ length: 8 }, () => Array(8).fill('112233')), Array.from({ length: 8 }, () => Array(8).fill(null))], delays: [250, 250] };
   ins.run('10050.json', 10050, 'mona', 'mona', 'emoji', 1, JSON.stringify(monaBody));
   ins.run('1.json', 1, 'ser', 'ser', 'emoji', 0, JSON.stringify({ icons: [SER_FRAME], delays: [] }));
-  db.prepare('INSERT INTO config (prop,value) VALUES (?,?)')
-    .run('iconRef', JSON.stringify({ power, iconRef: currentName, brightness }));
+  const value = configValue !== undefined ? configValue : JSON.stringify({ iconRef: currentName, brightness });
+  db.prepare('INSERT INTO config (prop,value) VALUES (?,?)').run('iconRef', value);
   return { DB: makeD1(db), API_KEY: KEY };
 }
 
@@ -67,7 +69,7 @@ test('GET no query -> raw stored config string', async () => {
   const env = freshEnv();
   const r = await call(env, 'GET', 'https://w/');
   assert.equal(r.status, 200);
-  assert.deepEqual(JSON.parse(await r.text()), { power: 'on', iconRef: 'mona', brightness: 3 });
+  assert.deepEqual(JSON.parse(await r.text()), { iconRef: 'mona', brightness: 3 });
 });
 
 test('GET ?icon=<name> -> icon JSON; missing -> 404', async () => {
@@ -118,42 +120,54 @@ test('device payload applies the serpentine (even-row reversal)', async () => {
     ['0000ff', '000000', '000000', '000000', '000000', '000000', '000000', 'ff0000']);
 });
 
-test('brightness maps to mA and clamps to 1..3', async () => {
+test('brightness maps to mA and clamps to 0..3', async () => {
   const env = freshEnv('ser', 3);
   assert.equal((await call(env, 'POST', 'https://w/', { brightness: 1 })).status, 200);
   assert.equal((await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n')[0], '40');
   await call(env, 'POST', 'https://w/', { brightness: 9 });  // clamp -> 3
   assert.equal((await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n')[0], '200');
+  await call(env, 'POST', 'https://w/', { brightness: -5 }); // clamp -> 0 (off)
+  assert.equal(JSON.parse(await (await call(env, 'GET', 'https://w/')).text()).brightness, 0);
 });
 
-test('power off -> blank single-frame payload; current=1 still names the icon', async () => {
+test('brightness 0 (off) -> blank single-frame payload; current=1 still names the icon', async () => {
   const env = freshEnv('ser', 2);
-  await call(env, 'POST', 'https://w/', { power: 'off' });
+  await call(env, 'POST', 'https://w/', { brightness: 0 });
   const esp = (await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n');
-  assert.equal(esp[0], '100');                    // brightness 2 preserved
-  assert.equal(esp[1], '480,1320,0,1');            // schedule (mins) + powerOn=0 (master off) + refresh 1m
+  assert.equal(esp[1].split(',')[2], '0');         // powerOn=0 (master off) within "wake,sleep,powerOn,refresh"
   assert.equal(esp[2], TZ);                        // timezone preserved
   assert.equal(esp[3], '1');                       // OFF_ICON = 1 frame
   assert.ok(esp[5].split(' ').every((t) => t === '000000'));  // all off
   const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
   assert.equal(cur.poweredOff, true);
+  assert.equal(cur.brightness, 0);
   assert.equal(cur.name, 'ser');                   // real icon still named (shown dimmed in UI)
-  // power on again
-  await call(env, 'POST', 'https://w/', { power: 'on' });
+  // a non-zero brightness turns it back on
+  await call(env, 'POST', 'https://w/', { brightness: 2 });
   const cur2 = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
   assert.equal(cur2.poweredOff, false);
+  assert.equal(cur2.brightness, 2);
 });
 
-test('POST set: validates existence (404) and length (400); preserves power state', async () => {
-  const env = freshEnv('mona', 3, 'off');
+test('legacy stored power:"off" is read as brightness 0 (off)', async () => {
+  const env = freshEnv('ser', 3, JSON.stringify({ power: 'off', iconRef: 'ser', brightness: 3 }));
+  const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.poweredOff, true);
+  assert.equal(cur.brightness, 0);
+  assert.equal((await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n')[1].split(',')[2], '0');
+});
+
+test('POST set: validates existence (404) and length (400); preserves off (brightness 0)', async () => {
+  const env = freshEnv('mona', 3);
+  await call(env, 'POST', 'https://w/', { brightness: 0 });   // turn off
   assert.equal((await call(env, 'POST', 'https://w/', { iconRef: 'ghost' })).status, 404);
   assert.equal((await call(env, 'POST', 'https://w/', { iconRef: 'x'.repeat(101) })).status, 400);
   // setting a valid icon while OFF must keep it off
   assert.equal((await call(env, 'POST', 'https://w/', { iconRef: 'ser' })).status, 200);
   const cfg = JSON.parse(await (await call(env, 'GET', 'https://w/')).text());
   assert.equal(cfg.iconRef, 'ser');
-  assert.equal(cfg.power, 'off');                  // stayed off
-  assert.equal(cfg.brightness, 3);
+  assert.equal(cfg.brightness, 0);                 // stayed off
+  assert.equal(cfg.power, undefined);              // retired power prop no longer written
 });
 
 test('POST schedule: sets wake/sleep mins, snaps to 15 + clamps, reflected in current=1 + esp', async () => {
@@ -188,12 +202,12 @@ test('schedule enforces wake < sleep (no overnight window)', async () => {
   assert.equal(cur.sleepMinute, 915);                // pushed to wake+15
 });
 
-test('schedule survives brightness / power / icon writes', async () => {
+test('schedule survives brightness / off / icon writes', async () => {
   const env = freshEnv('mona', 3);
   await call(env, 'POST', 'https://w/', { wakeMinute: 435, sleepMinute: 1290 });   // 07:15, 21:30
   await call(env, 'POST', 'https://w/', { brightness: 1 });
-  await call(env, 'POST', 'https://w/', { power: 'off' });
-  await call(env, 'POST', 'https://w/', { power: 'on' });
+  await call(env, 'POST', 'https://w/', { brightness: 0 });   // off
+  await call(env, 'POST', 'https://w/', { brightness: 3 });   // on
   await call(env, 'POST', 'https://w/', { iconRef: 'ser' });
   const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
   assert.equal(cur.wakeMinute, 435);
@@ -236,12 +250,12 @@ test('POST schedule with timezone: stamps tz alongside the window, drops garbage
   assert.equal(cur.timezone, 'CET-1CEST,M3.5.0,M10.5.0/3');
 });
 
-test('refreshMinute survives brightness / power / window / icon writes', async () => {
+test('refreshMinute survives brightness / off / window / icon writes', async () => {
   const env = freshEnv('mona', 3);
   await call(env, 'POST', 'https://w/', { refreshMinute: 15 });
   await call(env, 'POST', 'https://w/', { brightness: 1 });
-  await call(env, 'POST', 'https://w/', { power: 'off' });
-  await call(env, 'POST', 'https://w/', { power: 'on' });
+  await call(env, 'POST', 'https://w/', { brightness: 0 });   // off
+  await call(env, 'POST', 'https://w/', { brightness: 3 });   // on
   await call(env, 'POST', 'https://w/', { wakeMinute: 420, sleepMinute: 1200 });
   await call(env, 'POST', 'https://w/', { iconRef: 'ser' });
   const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
@@ -260,12 +274,12 @@ test('POST timezone: validates, stores, reflected in current=1 + esp, rejects ga
   assert.equal((await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n')[2], 'PST8PDT,M3.2.0,M11.1.0');
 });
 
-test('timezone survives brightness / power / schedule / icon writes', async () => {
+test('timezone survives brightness / off / schedule / icon writes', async () => {
   const env = freshEnv('mona', 3);
   await call(env, 'POST', 'https://w/', { timezone: 'CET-1CEST,M3.5.0,M10.5.0/3' });
   await call(env, 'POST', 'https://w/', { brightness: 2 });
-  await call(env, 'POST', 'https://w/', { power: 'off' });
-  await call(env, 'POST', 'https://w/', { power: 'on' });
+  await call(env, 'POST', 'https://w/', { brightness: 0 });   // off
+  await call(env, 'POST', 'https://w/', { brightness: 3 });   // on
   await call(env, 'POST', 'https://w/', { wakeMinute: 420, sleepMinute: 1200 });
   await call(env, 'POST', 'https://w/', { iconRef: 'ser' });
   const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());

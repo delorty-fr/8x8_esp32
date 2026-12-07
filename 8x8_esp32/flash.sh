@@ -17,7 +17,7 @@ set -euo pipefail
 
 # Resolve the sketch dir (this script lives in <sketch>/scripts/) so it works from any CWD.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SKETCH="$(cd "$SCRIPT_DIR/.." && pwd)"
+SKETCH="$(cd "$SCRIPT_DIR" && pwd)"
 
 FQBN="${FQBN:-esp32:esp32:adafruit_qtpy_esp32s2}"   # actual board on hand (not the Pico)
 PORT="${PORT:-}"

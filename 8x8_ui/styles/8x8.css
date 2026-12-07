@@ -28,8 +28,8 @@
   margin: 12px;
 }
 
-/* Settings trigger — the only top-right button (schedule + refresh + brightness + power live in its
-   popup). Opens the menu below it. */
+/* Settings trigger — the only top-right button (schedule + refresh + brightness live in its
+   popup; brightness level 0 is "Off", so it also gates power). Opens the menu below it. */
 .schedule-action {
   position: absolute;
   right: 0;
@@ -68,19 +68,20 @@
   display: flex;
 }
 
-/* The settings row: two time steppers (wake | → | sleep), then divided-off refresh, brightness, and a
-   power toggle. A 4-row × 9-col grid: day/level icon on top, then up / value / down, with the centre
-   arrow in the VALUE row so it lands on the numbers independent of glyph metrics. Cols 4/6/8 (`dv1/2/3`)
-   are thin vertical rules; the power toggle (`pwr`) is the last col. Each .schedule-stepper is
-   display:contents and its children drop into the named areas via .ga-* classes. */
+/* The settings row: two time steppers (wake | → | sleep), then divided-off refresh and brightness. A
+   4-row × 7-col grid: day/level icon on top, then up / value / down, with the centre arrow in the
+   VALUE row so it lands on the numbers independent of glyph metrics. Cols 4/6 (`dv1/2`) are thin
+   vertical rules. The brightness stepper's level 0 is "Off" — it folds in the old power toggle, so
+   there's no separate power column. Each .schedule-stepper is display:contents and its children drop
+   into the named areas via .ga-* classes. */
 .schedule-steppers {
   display: grid;
-  grid-template-columns: auto auto auto auto auto auto auto auto auto;
+  grid-template-columns: auto auto auto auto auto auto auto;
   grid-template-areas:
-    "wsun  .     ssun  .   rsun  .   bsun  .   ."
-    "wup   .     sup   dv1 rup   dv2 bup   dv3 pwr"
-    "wtime arrow stime dv1 rtime dv2 btime dv3 pwr"
-    "wdown .     sdown dv1 rdown dv2 bdown dv3 pwr";
+    "wsun  .     ssun  .   rsun  .   bsun"
+    "wup   .     sup   dv1 rup   dv2 bup"
+    "wtime arrow stime dv1 rtime dv2 btime"
+    "wdown .     sdown dv1 rdown dv2 bdown";
   align-items: center;
   justify-items: center;
   column-gap: 8px;
@@ -97,8 +98,6 @@
 .ga-rdown { grid-area: rdown; }   .ga-bdown { grid-area: bdown; }
 .ga-dv1   { grid-area: dv1; }
 .ga-dv2   { grid-area: dv2; }
-.ga-dv3   { grid-area: dv3; }
-.ga-pwr   { grid-area: pwr; }
 
 /* Thin, short vertical bar between controls. It occupies only the up/value/down rows (not the icon
    row), so it centres on the stepper group rather than the whole column. */
@@ -108,18 +107,15 @@
   margin: 0 4px;
   background: #e2e2e2;
 }
-/* Power toggle: green when on, dim grey when off; centred on the stepper group (spans the value rows,
-   not the icon row above). Two-class selector to beat the equally-specific .iconButton--ghost base. */
-.iconButton--ghost.schedule-power {
-  color: var(--color-main-solid);
-}
-.iconButton--ghost.schedule-power.powered-off {
+/* Brightness level 0 ("Off", the folded-in power state): grey out the stepper's label + glyph so the
+   off state reads at a glance, matching the dimmed current-icon preview. */
+.schedule-dayicon.brightness-off,
+.schedule-time.brightness-off {
   color: #9a9a9a;
-  opacity: 0.6;
 }
 
 /* The labels/values/arrow are non-interactive text, so show the default arrow cursor instead of the
-   text I-beam on hover. (The chevrons + power are buttons and keep their own pointer cursor.) */
+   text I-beam on hover. (The chevrons are buttons and keep their own pointer cursor.) */
 .schedule-dayicon,
 .schedule-arrow,
 .schedule-time {
@@ -164,8 +160,8 @@
 }
 
 /* Ghost icon button: transparent until hover, grey glyph that greens on hover with a faint circle.
-   Shared by the settings-menu chevrons and the power toggle. (Overrides the circular .iconButton base,
-   which is defined later/equal in this file — hence the double-class qualifier.) */
+   Used by the settings-menu chevrons. (Overrides the circular .iconButton base, which is defined
+   later/equal in this file — hence the double-class qualifier.) */
 .iconButton.iconButton--ghost {
   width: 36px;
   height: 36px;

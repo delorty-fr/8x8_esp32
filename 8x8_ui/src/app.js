@@ -1,6 +1,6 @@
 /* 8x8-ui — app (view + flow)
  * The whole 8x8 control interface — search, category nav, paginated icon grid, select -> set flow,
- * current-icon preview, and the power/brightness popup — shared by the MagicMirror module and the
+ * current-icon preview, and the schedule/brightness popup — shared by the MagicMirror module and the
  * standalone web app. Ported from MMM-8x8.js; the ONLY change is that MagicMirror's socket I/O
  * (sendSocketNotification + socketNotificationReceived) is replaced by an injected Promise-based
  * `api` adapter, so each host differs only in how it talks to the backend (sockets vs fetch).
@@ -13,7 +13,8 @@
  *   getCategoryIcons(category, startIndex, endIndex) -> Icon[]
  *   search(query, category, startIndex, endIndex)    -> { iconsCount, icons }
  *   getCurrentIcon()                                 -> Icon & { poweredOff, brightness }
- *   setIcon(name) / powerOn() / powerOff() / setBrightness(level) -> any
+ *   setIcon(name) / setBrightness(level)             -> any   (brightness 0 = off; the panel's
+ *                                                              on/off state is the lowest level)
  *
  * options: { iconsPerPage = 20, log = function(){} }
  *
@@ -45,9 +46,8 @@
         searchQuery: '',
         isLoading: true,
         isSaving: false,
-        isPoweredOff: false,
-        isPowerBusy: false,
-        brightness: 3,
+        isPoweredOff: false,   // derived: brightness === 0
+        brightness: 3,         // 0 = off, 1 = Low, 2 = Med, 3 = High
         isBrightnessBusy: false,
         wakeMinute: 480,    // 08:00 (minutes since midnight, 15-min steps)
         sleepMinute: 1320,  // 22:00
@@ -67,7 +67,7 @@
         play: String.fromCodePoint(0xe037),
         apply: String.fromCodePoint(0xe5c8),      // arrow_forward (set / upload)
         grid: String.fromCodePoint(0xe9b0),       // grid_view (browse icons)
-        power: String.fromCodePoint(0xe8ac),      // power_settings_new
+        power: String.fromCodePoint(0xe8ac),      // power_settings_new (brightness level 0 = off)
         brightnessLow: String.fromCodePoint(0xe1ad),
         brightnessMed: String.fromCodePoint(0xe1c6),
         brightnessHigh: String.fromCodePoint(0xe1ac),
@@ -136,7 +136,6 @@
       app.prop.isSaving = false;
       app.prop.isLoadingMore = false;
       app.updateLoadMoreSpinner();
-      app.prop.isPowerBusy = false;
       app.prop.isBrightnessBusy = false;
       app.prop.isScheduleBusy = false;
       app.updateScheduleMenu();
@@ -162,18 +161,10 @@
       if (!name) return;
       api.setIcon(name).then(app._onIconSet).catch(app._onError);
     };
-    app.togglePower = function () {
-      if (app.prop.isPowerBusy) return;
-      app.prop.isPowerBusy = true;
-      app.updateScheduleMenu();
-      if (app.prop.isPoweredOff) {
-        api.powerOn().then(app._onPowerOn).catch(app._onError);
-      } else {
-        api.powerOff().then(app._onPowerOff).catch(app._onError);
-      }
-    };
-    // Brightness is a 3-level stepper (Low/Med/High) that WRAPS. Apply optimistically, then DEBOUNCE the
-    // write so a press-and-hold cycle collapses into a single backend call (same pattern as the schedule).
+    // Brightness is a 4-level stepper that WRAPS: Off(0) -> Low(1) -> Med(2) -> High(3) -> Off. Level 0
+    // is the panel's "off" state (the old power button, folded into the cycle). Apply optimistically,
+    // then DEBOUNCE the write so a press-and-hold cycle collapses into a single backend call (same
+    // pattern as the schedule).
     app._sendBrightness = function () {
       if (app._brightnessCommitTimer) clearTimeout(app._brightnessCommitTimer);
       app._brightnessCommitTimer = setTimeout(function () {
@@ -183,8 +174,12 @@
       }, 500);
     };
     app.commitBrightness = function (level) {
-      if (app.prop.isPoweredOff) return;   // no effect while the panel is off; chevrons are disabled too
       app.prop.brightness = app.snapBrightness(level);
+      var off = app.prop.brightness === 0;
+      if (off !== app.prop.isPoweredOff) {
+        app.prop.isPoweredOff = off;   // crossing 0 flips the lit/off preview
+        app.renderTopPanel();
+      }
       app.updateScheduleMenu();
       app._sendBrightness();
     };
@@ -290,13 +285,12 @@
     app._onCurrentIcon = function (payload) {
       if (payload != null) app.prop.currentIcon = payload;
       app.prop.isSaving = false;
-      app.prop.isPoweredOff = !!(payload && payload.poweredOff);
-      app.prop.isPowerBusy = false;
-      // Don't let a readback (e.g. the one after power-on) clobber an optimistic value whose debounced
-      // write hasn't flushed yet — the local value is newer, and the pending write will carry it.
+      // Don't let a readback clobber an optimistic value whose debounced write hasn't flushed yet — the
+      // local value is newer, and the pending write will carry it.
       if (!app._brightnessCommitTimer) {
         app.prop.brightness = (payload && payload.brightness != null) ? payload.brightness : 3;
       }
+      app.prop.isPoweredOff = app.prop.brightness === 0;   // off is the lowest brightness level
       app.prop.isBrightnessBusy = false;
       if (!app._scheduleCommitTimer) {
         if (payload && payload.wakeMinute != null) app.prop.wakeMinute = payload.wakeMinute;
@@ -310,17 +304,6 @@
         app.refs.selectedGridEl = null;
       }
       app.renderTopPanel();
-    };
-    app._onPowerOff = function () {
-      app.prop.isPoweredOff = true;
-      app.prop.isPowerBusy = false;
-      app.updateScheduleMenu();
-      app.renderTopPanel();
-    };
-    app._onPowerOn = function () {
-      // The backend restored the remembered icon + brightness — pull it to refresh the preview.
-      // isPowerBusy stays true until that readback lands (see _onCurrentIcon).
-      app.sendGetCurrentIcon();
     };
     app._onBrightness = function () {
       // Keep the local (optimistic) value — do NOT re-GET: a readback can hit an eventually-consistent
@@ -378,7 +361,7 @@
       }
     };
 
-    // --- settings menu (schedule + refresh + brightness + power) ----------------------------------
+    // --- settings menu (schedule + refresh + brightness) ------------------------------------------
     app.toggleScheduleMenu = function () {
       app.setScheduleMenuOpen(!app.prop.scheduleMenuOpen);
     };
@@ -742,13 +725,13 @@
       return ((m - 1) % 60 + 60) % 60 + 1;   // wrap into 1..60
     };
     app.fmtRefresh = function (m) { return app.snapRefresh(m) + 'm'; };
-    // Brightness level wrapping within 1..3 (High + up -> Low, Low + down -> High).
+    // Brightness level wrapping within 0..3 (High + up -> Off, Off + down -> High). 0 = off.
     app.snapBrightness = function (l) {
       l = Math.round(l);
       if (isNaN(l)) l = 3;
-      return ((l - 1) % 3 + 3) % 3 + 1;   // wrap into 1..3
+      return ((l % 4) + 4) % 4;   // wrap into 0..3
     };
-    app.BRIGHTNESS_NAMES = { 1: 'Low', 2: 'Med', 3: 'High' };
+    app.BRIGHTNESS_NAMES = { 0: 'Off', 1: 'Low', 2: 'Med', 3: 'High' };
 
     // Press-and-hold auto-repeat for the steppers: one step immediately, then accelerate after a
     // short delay so a large adjustment isn't dozens of taps. Any pointer/leave/up ends it.
@@ -861,8 +844,9 @@
       return col;
     };
 
-    // The brightness stepper (4th column): a level icon on top, up chevron, "Low/Med/High", down
-    // chevron. Like refresh it WRAPS (snapBrightness) within the 3 levels. Disabled while powered off.
+    // The brightness stepper (4th column): a level icon on top, up chevron, "Off/Low/Med/High", down
+    // chevron. Like refresh it WRAPS (snapBrightness) within the 4 levels; level 0 ("Off") turns the
+    // panel off — it's the old power toggle, folded into the cycle, so neither chevron ever disables.
     app.buildBrightnessStepper = function () {
       var col = document.createElement('div');
       col.className = 'schedule-stepper';
@@ -903,19 +887,6 @@
       return d;
     };
 
-    // The power toggle (last column): a single ghost power button, master on/off gate. Centred on the
-    // stepper group (spans the up/value/down rows, not the icon row).
-    app.buildPowerToggle = function () {
-      var btn = app.buildIconButton({
-        icon: app.ICONS.power,
-        outlined: true,
-        extraClass: 'iconButton--ghost schedule-power ga-pwr',
-        onClick: app.togglePower
-      });
-      app.refs.schedulePowerButton = btn;
-      return btn;
-    };
-
     app.buildScheduleMenu = function () {
       if (app._scheduleOutsideClick) { document.removeEventListener('click', app._scheduleOutsideClick); app._scheduleOutsideClick = null; }
       app.prop.scheduleMenuOpen = false;
@@ -930,8 +901,8 @@
       arrow.textContent = app.ICONS.arrowRight;
       arrow.setAttribute('aria-hidden', 'true');
 
-      // Layout: wake → sleep | refresh | brightness | power, with a thin rule before each of the last
-      // three controls.
+      // Layout: wake → sleep | refresh | brightness, with a thin rule before each of the last two
+      // controls. (Power is folded into the brightness cycle — level 0 is "Off".)
       steppers.appendChild(app.buildTimeStepper('wake'));
       steppers.appendChild(arrow);
       steppers.appendChild(app.buildTimeStepper('sleep'));
@@ -939,8 +910,6 @@
       steppers.appendChild(app.buildRefreshStepper());
       steppers.appendChild(app.buildScheduleDivider('ga-dv2'));
       steppers.appendChild(app.buildBrightnessStepper());
-      steppers.appendChild(app.buildScheduleDivider('ga-dv3'));
-      steppers.appendChild(app.buildPowerToggle());
 
       menu.appendChild(steppers);
       app.refs.scheduleMenu = menu;
@@ -959,20 +928,17 @@
       if (app.refs.scheduleSleepUp) app.refs.scheduleSleepUp.disabled = s >= 1425;
       if (app.refs.scheduleSleepDown) app.refs.scheduleSleepDown.disabled = s <= w + 15;
 
-      // Brightness: value + level-reflecting icon; chevrons disabled while the panel is off (no effect).
-      var lvl = app.prop.brightness || 3;
-      var glyphs = { 1: app.ICONS.brightnessLow, 2: app.ICONS.brightnessMed, 3: app.ICONS.brightnessHigh };
-      var off = app.prop.isPoweredOff;
-      if (app.refs.scheduleBrightnessValue) app.refs.scheduleBrightnessValue.textContent = app.BRIGHTNESS_NAMES[lvl] || 'High';
-      if (app.refs.scheduleBrightnessIcon) app.refs.scheduleBrightnessIcon.textContent = glyphs[lvl] || app.ICONS.brightnessHigh;
-      if (app.refs.scheduleBrightnessUp) app.refs.scheduleBrightnessUp.disabled = off;
-      if (app.refs.scheduleBrightnessDown) app.refs.scheduleBrightnessDown.disabled = off;
-
-      // Power toggle: dim/greyed when off; disabled while a power write is in flight.
-      if (app.refs.schedulePowerButton) {
-        app.refs.schedulePowerButton.disabled = app.prop.isPowerBusy;
-        app.refs.schedulePowerButton.classList.toggle('powered-off', off);
-        app.refs.schedulePowerButton.title = off ? 'Turn on' : 'Turn off';
+      // Brightness: value + level-reflecting icon. Level 0 ("Off") shows the power glyph; the chevrons
+      // never disable (the cycle wraps through Off). The off state greys the stepper's label/icon.
+      var lvl = (app.prop.brightness != null) ? app.prop.brightness : 3;
+      var glyphs = { 0: app.ICONS.power, 1: app.ICONS.brightnessLow, 2: app.ICONS.brightnessMed, 3: app.ICONS.brightnessHigh };
+      if (app.refs.scheduleBrightnessValue) {
+        app.refs.scheduleBrightnessValue.textContent = app.BRIGHTNESS_NAMES[lvl] || 'High';
+        app.refs.scheduleBrightnessValue.classList.toggle('brightness-off', lvl === 0);
+      }
+      if (app.refs.scheduleBrightnessIcon) {
+        app.refs.scheduleBrightnessIcon.textContent = glyphs[lvl] || app.ICONS.brightnessHigh;
+        app.refs.scheduleBrightnessIcon.classList.toggle('brightness-off', lvl === 0);
       }
     };
 

@@ -46,7 +46,7 @@ Sanity check (public until Access is set — step 3):
 curl -s https://8x8.<your-account>.workers.dev/api/categories | head -c 120   # categories JSON from D1
 ```
 
-Open the URL — the UI loads, shows the current icon, and Set / power / brightness work. Browsing/search
+Open the URL — the UI loads, shows the current icon, and Set / brightness (incl. off) work. Browsing/search
 read D1 directly.
 
 ## 3. Google login — Cloudflare Access

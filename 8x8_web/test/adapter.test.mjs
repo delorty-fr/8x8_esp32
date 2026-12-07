@@ -60,10 +60,10 @@ test('setIcon -> POST /api/set { iconRef }', async () => {
   assert.deepEqual(JSON.parse(c.init.body), { iconRef: 'mona' });
 });
 
-test('power/brightness -> POST with correct bodies', async () => {
+test('brightness -> POST with correct body (0 = off)', async () => {
   const { api, calls } = loadAdapter();
-  await api.powerOff();
-  assert.deepEqual(JSON.parse(calls.at(-1).init.body), { power: 'off' });
+  await api.setBrightness(0);
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body), { brightness: 0 });
   await api.setBrightness(2);
   assert.deepEqual(JSON.parse(calls.at(-1).init.body), { brightness: 2 });
 });

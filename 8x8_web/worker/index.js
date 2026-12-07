@@ -14,7 +14,6 @@ import { onRequestGet as icons } from '../functions/api/icons.js';
 import { onRequestGet as search } from '../functions/api/search.js';
 import { onRequestGet as current } from '../functions/api/current.js';
 import { onRequestPost as setIcon } from '../functions/api/set.js';
-import { onRequestPost as power } from '../functions/api/power.js';
 import { onRequestPost as brightness } from '../functions/api/brightness.js';
 import { onRequestPost as schedule } from '../functions/api/schedule.js';
 
@@ -26,7 +25,6 @@ const ROUTES = {
   'GET /api/search': search,
   'GET /api/current': current,
   'POST /api/set': setIcon,
-  'POST /api/power': power,
   'POST /api/brightness': brightness,
   'POST /api/schedule': schedule
 };

@@ -24,7 +24,8 @@ flowchart LR
 - **Auth:** every request must send header `X-Api-Key: <API_KEY>` (checked against the Worker secret
   `API_KEY`); otherwise `403`. This Worker is **not** behind Cloudflare Access — its clients are
   machines (device / mirror / the web Worker), which authenticate with the key, not Google.
-- **State:** D1 `config` (prop `iconRef`) holds the live `{power, iconRef, brightness}`; D1 `icons`
+- **State:** D1 `config` (prop `iconRef`) holds the live `{iconRef, brightness}` (brightness `0` = off,
+  so it also gates power; the old `power` prop is retired but still read as off when present); D1 `icons`
   is the catalog. Both live entirely in D1 — no external services.
 - **Shared D1:** the same `esp_8x8` database the `8x8_web` app reads for browse/search.
 
@@ -35,12 +36,12 @@ flowchart LR
 | `GET` (no query)                    | the raw stored config string — the device's "current ref" change-check                        |
 | `GET ?icon=<name>`                  | that icon's JSON (`404` if missing)                                                           |
 | `GET ?current=esp`                  | compact **device payload** (text): `<mA>\n<frameCount>\n<delaysCSV>\n<64 hex>…` (≤120 frames) |
-| `GET ?current=<any>`                | `{ ...icon, poweredOff, brightness }` JSON (mirror + web app)                                 |
-| `POST {brightness\|power\|iconRef}` | update live state (brightness/power/iconRef precedence + validation)                          |
+| `GET ?current=<any>`                | `{ ...icon, poweredOff, brightness }` JSON (mirror + web app; `poweredOff` ⇔ `brightness === 0`) |
+| `POST {brightness\|iconRef}`        | update live state (brightness/iconRef precedence + validation); `brightness:0` turns the panel off |
 
 The device payload is reproduced exactly: serpentine even-row reversal, brightness→milliamp map
 (1/2/3 → 40/100/200 mA), 120-frame cap, per-frame delay default 100, and the all-off frame when
-powered off. `name` is not unique in the catalog — `getIcon` returns the first match.
+off (brightness 0). `name` is not unique in the catalog — `getIcon` returns the first match.
 
 ## What's in this folder
 

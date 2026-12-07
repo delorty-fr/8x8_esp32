@@ -10,7 +10,6 @@ import { onRequestGet as icons } from '../functions/api/icons.js';
 import { onRequestGet as search } from '../functions/api/search.js';
 import { onRequestGet as current } from '../functions/api/current.js';
 import { onRequestPost as setIcon } from '../functions/api/set.js';
-import { onRequestPost as power } from '../functions/api/power.js';
 import { onRequestPost as brightness } from '../functions/api/brightness.js';
 import { onRequestPost as schedule } from '../functions/api/schedule.js';
 
@@ -151,23 +150,16 @@ test('POST /api/set without iconRef -> 400, no proxy', async () => {
   });
 });
 
-test('POST /api/power validates value', async () => {
-  await withFetchStub(async (calls) => {
-    const bad = await power({ request: req('https://x/api/power', { method: 'POST', body: JSON.stringify({ power: 'maybe' }) }), env: env() });
-    assert.equal(bad.status, 400);
-    const ok = await power({ request: req('https://x/api/power', { method: 'POST', body: JSON.stringify({ power: 'off' }) }), env: env() });
-    assert.equal(ok.status, 200);
-    assert.deepEqual(JSON.parse(calls[0].init.body), { power: 'off' });
-  });
-});
-
-test('POST /api/brightness clamps to 1..3', async () => {
+test('POST /api/brightness accepts 0..3 (0 = off), rejects out-of-range', async () => {
   await withFetchStub(async (calls) => {
     const bad = await brightness({ request: req('https://x/api/brightness', { method: 'POST', body: JSON.stringify({ brightness: 9 }) }), env: env() });
     assert.equal(bad.status, 400);
+    const off = await brightness({ request: req('https://x/api/brightness', { method: 'POST', body: JSON.stringify({ brightness: 0 }) }), env: env() });
+    assert.equal(off.status, 200);
+    assert.deepEqual(JSON.parse(calls[0].init.body), { brightness: 0 });
     const ok = await brightness({ request: req('https://x/api/brightness', { method: 'POST', body: JSON.stringify({ brightness: 2 }) }), env: env() });
     assert.equal(ok.status, 200);
-    assert.deepEqual(JSON.parse(calls[0].init.body), { brightness: 2 });
+    assert.deepEqual(JSON.parse(calls[1].init.body), { brightness: 2 });
   });
 });
 
