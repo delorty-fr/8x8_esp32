@@ -5,6 +5,7 @@
 #include <WiFiClientSecure.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <time.h>
 
 #define WORD_LEDS_PIN 17
 #define MATRIX_WIDTH  8
@@ -18,7 +19,7 @@
 #define MAX_FRAMES       120    // hard cap on animation frames (matches backend ESP_FRAME_CAP)
                                 // storage = MAX_FRAMES * 192 B; competes with TLS heap at fetch time
 #define DEFAULT_FRAME_MS 100    // per-frame delay when the icon has none
-#define REFRESH_MS       30000  // how often to re-fetch the current icon
+#define REFRESH_MS       60000  // how often to re-check the current config/icon ref
 #define FETCH_ATTEMPTS   3      // retries per fetch (first request after connect often fails)
 #define FETCH_RETRY_MS   1500   // delay between fetch attempts
 #define FAIL_RETRY_MS    5000   // wait before retrying loop() after a failed fetch
@@ -35,6 +36,27 @@ uint16_t _frameDelays[MAX_FRAMES];
 uint8_t  _frameCount = 0;
 String   _lastRef;              // last seen icon ref; skip re-download while unchanged
 SemaphoreHandle_t _frameMutex = NULL;   // guards the frame buffers across the two tasks
+
+// Fallback timezone (POSIX TZ rule) used at boot and if the server sends none/an invalid one. The
+// ACTIVE timezone is delivered per-install in the device payload (line 3) from the D1 config and
+// applied at runtime by applyTimezone(), so moving zones needs no reflash — this constant only has to
+// be a sane default. The device's NTP clock is set to this zone via configTzTime(), so getLocalTime()
+// returns LOCAL wall-clock time with DST handled automatically and the wake/sleep window below is
+// evaluated in local time, not UTC. Default = America/New_York: EST (UTC-5) / EDT (UTC-4).
+#define DEVICE_TZ "EST5EDT,M3.2.0,M11.1.0"
+char _tz[64] = DEVICE_TZ;   // active POSIX TZ; updated from the payload. See applyTimezone() re: locking.
+
+// Daily on/off window (minutes of local day 0..1439, interpreted in the active timezone). The panel
+// is lit only when powered on AND between _wakeMin and _sleepMin; power is the master gate, so when
+// _powerOn is false the panel stays dark regardless of the schedule. All three are delivered in the
+// device payload (line 2); defaults match the backend. Guarded by _frameMutex.
+int  _wakeMin  = 480;    // 08:00
+int  _sleepMin = 1320;   // 22:00
+bool _powerOn  = true;
+
+// How often loop() re-checks the current config/icon ref, in minutes (1..60). Delivered in the device
+// payload (line 2, 4th field); defaults to REFRESH_MS when absent/out of range (older payload).
+int  _refreshMin = REFRESH_MS / 60000;
 
 // WiFi + backend credentials live in secrets.h (gitignored).
 // Copy secrets.h.example to secrets.h and fill in your values.
@@ -69,13 +91,67 @@ class HTTPClientWrapper {
     };
 };
 
+// Apply a POSIX TZ string (from the payload) to the clock so getLocalTime() reports local wall-clock
+// time with DST. No-op unless it actually changed, so tzset() — which rewrites the libc global tz
+// state that the animation task's getLocalTime() reads — runs at most once per real change (basically
+// once, just after boot), keeping the unsynchronized read race to a single, self-correcting tick.
+// Rejects empty/over-long strings, keeping the current zone.
+void applyTimezone(const char* tz) {
+  if (tz == NULL) return;
+  size_t n = strlen(tz);
+  if (n == 0 || n >= sizeof(_tz)) return;   // empty or too long -> keep current zone
+  if (strcmp(tz, _tz) == 0) return;         // unchanged -> nothing to do
+  strncpy(_tz, tz, sizeof(_tz) - 1);
+  _tz[sizeof(_tz) - 1] = '\0';
+  setenv("TZ", _tz, 1);
+  tzset();
+  Serial.printf("applyTimezone - TZ=%s\n", _tz);
+}
+
+// True if `now` (minutes of local day) is inside the [wake, sleep) on-window. Handles an overnight
+// window (wake > sleep, e.g. on 22:00..08:00) and a 24h-on config (wake == sleep -> always on).
+bool isAwake(int now, int wake, int sleep) {
+  if (wake == sleep) return true;
+  if (wake < sleep)  return now >= wake && now < sleep;
+  return now >= wake || now < sleep;     // window spans midnight
+}
+
 // Animation task: continuously plays the in-memory frames (or the status pixels when no icon is
 // loaded yet). Runs independently of the network so a blocking config check never freezes playback.
 // Higher priority than loop(), but sleeps between frames, so it doesn't starve the network task.
 void animationTask(void* param) {
   uint8_t f = 0;
+  bool asleep = false;             // cached schedule decision
+  uint32_t lastSchedCheck = 0;     // millis() of the last clock read (0 = never)
   for (;;) {
     uint16_t waitMs;
+
+    // Refresh the display decision ~once per second (cheap; avoids reading the clock every frame).
+    // Power is the master gate: when off, the panel is dark regardless of the schedule. Otherwise
+    // the wake/sleep window applies. Fail OPEN on the schedule: getLocalTime() with a 0 ms timeout
+    // returns false until NTP has synced, in which case we keep the panel lit (if powered on) so it
+    // is never stuck dark on a time-sync failure.
+    uint32_t nowMs = millis();
+    if (lastSchedCheck == 0 || nowMs - lastSchedCheck >= 1000) {
+      lastSchedCheck = nowMs;
+      if (!_powerOn) {
+        asleep = true;
+      } else {
+        struct tm tmNow;
+        asleep = getLocalTime(&tmNow, 0)
+                   ? !isAwake(tmNow.tm_hour * 60 + tmNow.tm_min, _wakeMin, _sleepMin)
+                   : false;
+      }
+    }
+
+    // Powered off or outside the on-window: blank the whole panel (status pixels included) dark.
+    if (asleep) {
+      fill_solid(_leds, NUM_LEDS, CRGB::Black);
+      FastLED.show();
+      vTaskDelay(pdMS_TO_TICKS(1000));
+      continue;
+    }
+
     xSemaphoreTake(_frameMutex, portMAX_DELAY);
     if (_frameCount == 0) {
       _leds[WIFI_STATUS_LED] = _wifiStatus;
@@ -97,7 +173,7 @@ void animationTask(void* param) {
 // Parse the compact device payload by STREAMING it line-by-line, so memory stays bounded
 // regardless of frame count (peak ≈ one ~520-byte line buffer + the decoded frame storage).
 // The serpentine mapping is applied server-side, so LEDs fill linearly. Format:
-//   <maxMilliamps>\n<nFrames>\n<delay0,delay1,...>\n<64 hex tokens>\n<64 hex tokens>\n...
+//   <maxMilliamps>\n<wakeMin>,<sleepMin>,<powerOn>,<refreshMin>\n<tz>\n<nFrames>\n<delay0,delay1,...>\n<64 hex>\n...
 // Returns true on success.
 bool parseIconStream(Stream& s) {
   s.setTimeout(5000);                 // wait up to 5s per line (slow TLS bursts)
@@ -112,6 +188,30 @@ bool parseIconStream(Stream& s) {
   // and cancels setBrightness out. A smaller budget => FastLED scales the whole panel down at show().
   // "Off" arrives as a blank (all-black) frame from the server, so 0 mA is not a case here.
   FastLED.setMaxPowerInVoltsAndMilliamps(5, mA);   // applied by the animation task at the next show()
+
+  // Line 2: "<wakeMin>,<sleepMin>,<powerOn>,<refreshMin>" — the daily on/off window (minutes of local
+  // day) + master power gate + re-check interval (minutes). Ignore malformed values so a bad payload
+  // can't brick the schedule; powerOn defaults on and refreshMin keeps its current value if the field
+  // is absent (older payload). The animation task reads _wakeMin/_sleepMin/_powerOn; loop() reads
+  // _refreshMin.
+  len = s.readBytesUntil('\n', lineBuf, sizeof(lineBuf) - 1);
+  lineBuf[len] = '\0';
+  {
+    int w = -1, sl = -1, pw = 1, rf = -1;
+    int got = sscanf(lineBuf, "%d,%d,%d,%d", &w, &sl, &pw, &rf);
+    if (got >= 2) {
+      if (w  >= 0 && w  <= 1439) _wakeMin  = w;
+      if (sl >= 0 && sl <= 1439) _sleepMin = sl;
+    }
+    if (got >= 3) _powerOn = (pw != 0);
+    if (got >= 4 && rf >= 1 && rf <= 60) _refreshMin = rf;
+  }
+
+  // Line 3: timezone (POSIX TZ rule). Applied to the clock so the schedule is evaluated in local time;
+  // a blank/over-long value leaves the current zone (the DEVICE_TZ boot default) in place.
+  len = s.readBytesUntil('\n', lineBuf, sizeof(lineBuf) - 1);
+  lineBuf[len] = '\0';
+  applyTimezone(lineBuf);
 
   len = s.readBytesUntil('\n', lineBuf, sizeof(lineBuf) - 1);
   lineBuf[len] = '\0';
@@ -131,10 +231,14 @@ bool parseIconStream(Stream& s) {
     }
   }
 
+  // Decode all n frames IN PLACE. The whole parse runs under _frameMutex (the animation task is
+  // frozen during the swap), so a partially-written buffer is never rendered. A TLS burst on this
+  // device often truncates the stream mid-download; treat that as a failure (don't commit) so
+  // fetchIcon()'s retry loop re-downloads, instead of sticking a half/partial animation on screen.
   uint8_t f = 0;
   for (; f < n; f++) {
     len = s.readBytesUntil('\n', lineBuf, sizeof(lineBuf) - 1);  // 64 space-separated hex tokens
-    if (len <= 0) break;
+    if (len <= 0) break;                                         // stream cut between frames
     lineBuf[len] = '\0';
     fill_solid(_frames[f], NUM_LEDS, CRGB::Black);
     char* saveTok; uint16_t i = 0;
@@ -142,9 +246,16 @@ bool parseIconStream(Stream& s) {
          tok = strtok_r(NULL, " ", &saveTok)) {
       _frames[f][i++] = CRGB((uint32_t) strtoul(tok, NULL, 16));
     }
+    if (i < NUM_LEDS) break;   // stream cut mid-line -> short frame; abandon, don't commit it
   }
 
-  if (f == 0) return false;
+  // Require the COMPLETE payload. On a truncated download the old frames are already clobbered, so
+  // zero the count (show status pixels, backend pixel goes red) and let fetchIcon() retry/recover
+  // rather than leave a corrupted animation playing until the next icon change.
+  if (f != n) {
+    _frameCount = 0;
+    return false;
+  }
   _frameCount = f;
   return true;
 }
@@ -178,8 +289,8 @@ bool fetchIcon() {
     if (httpCode == 200) {
       if (parseIconStream(*http.getStreamPtr())) {   // stream-parse; memory stays bounded
         setBackendStatus(CRGB::Green);
-        Serial.printf("fetchIcon - frames=%u freeHeap=%u (attempt %u)\n",
-                      _frameCount, ESP.getFreeHeap(), attempt);
+        Serial.printf("fetchIcon - frames=%u freeHeap=%u power=%d wakeMin=%d sleepMin=%d refreshMin=%d tz=%s (attempt %u)\n",
+                      _frameCount, ESP.getFreeHeap(), _powerOn ? 1 : 0, _wakeMin, _sleepMin, _refreshMin, _tz, attempt);
         return true;
       }
     }
@@ -277,6 +388,11 @@ void setup() {
   setWifiStatus(CRGB::Green);                // WiFi: connected
   showStatusLEDs();
 
+  // Start NTP time sync in the device's local timezone (DEVICE_TZ, DST handled on-device), so the
+  // wake/sleep window is evaluated in local wall-clock time. Non-blocking — the schedule check in the
+  // animation task fails open until the first sync lands, so the panel is never stuck dark.
+  configTzTime(DEVICE_TZ, "pool.ntp.org", "time.nist.gov");
+
   // Load the first icon, then hand playback to a dedicated animation task so later network checks
   // (which block) never freeze the animation.
   _frameMutex = xSemaphoreCreateMutex();
@@ -320,5 +436,7 @@ void loop() {
     setBackendStatus(CRGB::Green);   // unchanged; the animation task keeps playing the loaded frames
   }
 
-  delay(REFRESH_MS);             // animation task plays frames while we wait to re-check
+  // Re-check interval is server-configurable (line 2 of the payload); REFRESH_MS is only the pre-fetch
+  // default. The animation task plays frames while we wait.
+  delay((unsigned long)_refreshMin * 60000UL);
 }

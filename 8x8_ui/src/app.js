@@ -49,7 +49,11 @@
         isPowerBusy: false,
         brightness: 3,
         isBrightnessBusy: false,
-        brightnessMenuOpen: false,
+        wakeMinute: 480,    // 08:00 (minutes since midnight, 15-min steps)
+        sleepMinute: 1320,  // 22:00
+        refreshMinute: 1,   // device re-check interval (minutes, 1..60, wraps)
+        isScheduleBusy: false,
+        scheduleMenuOpen: false,
         browseOpen: false
       },
       refs: {},
@@ -66,10 +70,21 @@
         power: String.fromCodePoint(0xe8ac),      // power_settings_new
         brightnessLow: String.fromCodePoint(0xe1ad),
         brightnessMed: String.fromCodePoint(0xe1c6),
-        brightnessHigh: String.fromCodePoint(0xe1ac)
+        brightnessHigh: String.fromCodePoint(0xe1ac),
+        tune: String.fromCodePoint(0xe429),       // tune (sliders) — settings menu trigger
+        chevronUp: String.fromCodePoint(0xe316),  // keyboard_arrow_up
+        chevronDown: String.fromCodePoint(0xe313),// keyboard_arrow_down
+        arrowRight: String.fromCodePoint(0xe941), // arrow_right_alt (wake -> sleep)
+        sun: String.fromCodePoint(0xe518),        // light_mode (wake)
+        moon: String.fromCodePoint(0xe51c),       // dark_mode (sleep)
+        refresh: String.fromCodePoint(0xe5d5)     // refresh (re-check interval)
       },
       _searchDebounce: null,
-      _menuOutsideClick: null,
+      _scheduleOutsideClick: null,
+      _scheduleCommitTimer: null,
+      _brightnessCommitTimer: null,
+      _holdTimer: null,
+      _holdRepeat: null,
       _timer: null
     };
 
@@ -83,7 +98,10 @@
 
     app.destroy = function () {
       if (app._timer) { clearInterval(app._timer); app._timer = null; }
-      if (app._menuOutsideClick) { document.removeEventListener('click', app._menuOutsideClick); app._menuOutsideClick = null; }
+      if (app._scheduleOutsideClick) { document.removeEventListener('click', app._scheduleOutsideClick); app._scheduleOutsideClick = null; }
+      app.stopHold();
+      if (app._scheduleCommitTimer) { clearTimeout(app._scheduleCommitTimer); app._scheduleCommitTimer = null; }
+      if (app._brightnessCommitTimer) { clearTimeout(app._brightnessCommitTimer); app._brightnessCommitTimer = null; }
       app.teardownInfiniteScroll();
       clearTimeout(app._searchDebounce);
       container.innerHTML = '';
@@ -118,7 +136,8 @@
       app.updateLoadMoreSpinner();
       app.prop.isPowerBusy = false;
       app.prop.isBrightnessBusy = false;
-      app.updateBrightnessMenu();
+      app.prop.isScheduleBusy = false;
+      app.updateScheduleMenu();
       if (app.refs.topPanel) {
         app.renderTopPanel();   // re-enable set button + un-dim current icon so the user can retry
       } else {
@@ -144,17 +163,51 @@
     app.togglePower = function () {
       if (app.prop.isPowerBusy) return;
       app.prop.isPowerBusy = true;
-      app.updateBrightnessMenu();
+      app.updateScheduleMenu();
       if (app.prop.isPoweredOff) {
         api.powerOn().then(app._onPowerOn).catch(app._onError);
       } else {
         api.powerOff().then(app._onPowerOff).catch(app._onError);
       }
     };
+    // Brightness is a 3-level stepper (Low/Med/High) that WRAPS. Apply optimistically, then DEBOUNCE the
+    // write so a press-and-hold cycle collapses into a single backend call (same pattern as the schedule).
+    app._sendBrightness = function () {
+      if (app._brightnessCommitTimer) clearTimeout(app._brightnessCommitTimer);
+      app._brightnessCommitTimer = setTimeout(function () {
+        app._brightnessCommitTimer = null;
+        app.prop.isBrightnessBusy = true;
+        api.setBrightness(app.prop.brightness).then(app._onBrightness).catch(app._onError);
+      }, 500);
+    };
     app.commitBrightness = function (level) {
-      if (level < 1 || level > 3) return;
-      app.prop.isBrightnessBusy = true;
-      api.setBrightness(level).then(app._onBrightness).catch(app._onError);
+      if (app.prop.isPoweredOff) return;   // no effect while the panel is off; chevrons are disabled too
+      app.prop.brightness = app.snapBrightness(level);
+      app.updateScheduleMenu();
+      app._sendBrightness();
+    };
+    // Apply a schedule change optimistically (instant UI), then DEBOUNCE the network write so a burst
+    // of taps or a press-and-hold collapses into a single backend call. wake/sleep (the on/off window)
+    // and refreshMinute (the device re-check interval) share one debounced write that always ships the
+    // full current state, so bumping one never clobbers the other.
+    app._sendSchedule = function () {
+      if (app._scheduleCommitTimer) clearTimeout(app._scheduleCommitTimer);
+      app._scheduleCommitTimer = setTimeout(function () {
+        app._scheduleCommitTimer = null;
+        api.setSchedule(app.prop.wakeMinute, app.prop.sleepMinute, app.prop.refreshMinute)
+          .then(app._onSchedule).catch(app._onError);
+      }, 500);
+    };
+    app.commitSchedule = function (wakeMinute, sleepMinute) {
+      app.prop.wakeMinute = app.snapMinute(wakeMinute);
+      app.prop.sleepMinute = app.snapMinute(sleepMinute);
+      app.updateScheduleMenu();
+      app._sendSchedule();
+    };
+    app.commitRefresh = function (refreshMinute) {
+      app.prop.refreshMinute = app.snapRefresh(refreshMinute);
+      app.updateScheduleMenu();
+      app._sendSchedule();
     };
 
     // --- response handlers (1:1 with MM's socketNotificationReceived branches) --------------------
@@ -163,9 +216,19 @@
       app.prop.isSaving = false;
       app.prop.isPoweredOff = !!(payload && payload.poweredOff);
       app.prop.isPowerBusy = false;
-      app.prop.brightness = (payload && payload.brightness != null) ? payload.brightness : 3;
+      // Don't let a readback (e.g. the one after power-on) clobber an optimistic value whose debounced
+      // write hasn't flushed yet — the local value is newer, and the pending write will carry it.
+      if (!app._brightnessCommitTimer) {
+        app.prop.brightness = (payload && payload.brightness != null) ? payload.brightness : 3;
+      }
       app.prop.isBrightnessBusy = false;
-      app.updateBrightnessMenu();
+      if (!app._scheduleCommitTimer) {
+        if (payload && payload.wakeMinute != null) app.prop.wakeMinute = payload.wakeMinute;
+        if (payload && payload.sleepMinute != null) app.prop.sleepMinute = payload.sleepMinute;
+        if (payload && payload.refreshMinute != null) app.prop.refreshMinute = payload.refreshMinute;
+      }
+      app.prop.isScheduleBusy = false;
+      app.updateScheduleMenu();
       if (app.refs.selectedGridEl) {
         app.refs.selectedGridEl.classList.remove('selected');
         app.refs.selectedGridEl = null;
@@ -175,7 +238,7 @@
     app._onPowerOff = function () {
       app.prop.isPoweredOff = true;
       app.prop.isPowerBusy = false;
-      app.updateBrightnessMenu();
+      app.updateScheduleMenu();
       app.renderTopPanel();
     };
     app._onPowerOn = function () {
@@ -185,9 +248,14 @@
     };
     app._onBrightness = function () {
       // Keep the local (optimistic) value — do NOT re-GET: a readback can hit an eventually-consistent
-      // replica still holding the previous level and make the slider snap back.
+      // replica still holding the previous level and make the stepper snap back.
       app.prop.isBrightnessBusy = false;
-      app.updateBrightnessMenu();
+      app.updateScheduleMenu();
+    };
+    app._onSchedule = function () {
+      // Keep the local (optimistic) value — do NOT re-GET, same reasoning as _onBrightness.
+      app.prop.isScheduleBusy = false;
+      app.updateScheduleMenu();
     };
     app._onIconSet = function () {
       // POST succeeded; keep isSaving true (current icon stays dimmed) until the follow-up GET
@@ -234,24 +302,24 @@
       }
     };
 
-    // --- brightness/power menu --------------------------------------------------------------------
-    app.toggleBrightnessMenu = function () {
-      app.setBrightnessMenuOpen(!app.prop.brightnessMenuOpen);
+    // --- settings menu (schedule + refresh + brightness + power) ----------------------------------
+    app.toggleScheduleMenu = function () {
+      app.setScheduleMenuOpen(!app.prop.scheduleMenuOpen);
     };
-    app.setBrightnessMenuOpen = function (open) {
-      app.prop.brightnessMenuOpen = open;
-      if (app.refs.brightnessMenu) app.refs.brightnessMenu.classList.toggle('open', open);
-      if (app.refs.brightnessButton) app.refs.brightnessButton.classList.toggle('menu-open', open);
+    app.setScheduleMenuOpen = function (open) {
+      app.prop.scheduleMenuOpen = open;
+      if (app.refs.scheduleMenu) app.refs.scheduleMenu.classList.toggle('open', open);
+      if (app.refs.scheduleButton) app.refs.scheduleButton.classList.toggle('menu-open', open);
       if (open) {
-        app._menuOutsideClick = function (e) {
-          if (app.refs.brightnessMenu && app.refs.brightnessMenu.contains(e.target)) return;
-          if (app.refs.brightnessButton && app.refs.brightnessButton.contains(e.target)) return;
-          app.setBrightnessMenuOpen(false);
+        app._scheduleOutsideClick = function (e) {
+          if (app.refs.scheduleMenu && app.refs.scheduleMenu.contains(e.target)) return;
+          if (app.refs.scheduleButton && app.refs.scheduleButton.contains(e.target)) return;
+          app.setScheduleMenuOpen(false);
         };
-        setTimeout(function () { document.addEventListener('click', app._menuOutsideClick); }, 0);
-      } else if (app._menuOutsideClick) {
-        document.removeEventListener('click', app._menuOutsideClick);
-        app._menuOutsideClick = null;
+        setTimeout(function () { document.addEventListener('click', app._scheduleOutsideClick); }, 0);
+      } else if (app._scheduleOutsideClick) {
+        document.removeEventListener('click', app._scheduleOutsideClick);
+        app._scheduleOutsideClick = null;
       }
     };
 
@@ -570,102 +638,266 @@
       }
     };
 
-    app.buildBrightnessButton = function () {
+    // --- schedule (on/off hours) menu -------------------------------------------------------------
+    app.buildScheduleButton = function () {
       var btn = app.buildIconButton({
-        icon: app.ICONS.brightnessHigh,
+        icon: app.ICONS.tune,
         outlined: true,
-        extraClass: 'brightness-action',
-        onClick: app.toggleBrightnessMenu
+        extraClass: 'schedule-action',
+        onClick: app.toggleScheduleMenu
       });
-      app.refs.brightnessButton = btn;
-      app.updateBrightnessButton();
+      app.refs.scheduleButton = btn;
       return btn;
     };
-    app.updateBrightnessButton = function () {
-      var btn = app.refs.brightnessButton;
-      if (!btn) return;
-      var glyphs = { 1: app.ICONS.brightnessLow, 2: app.ICONS.brightnessMed, 3: app.ICONS.brightnessHigh };
-      btn.textContent = glyphs[app.prop.brightness] || app.ICONS.brightnessHigh;
-      btn.classList.toggle('powered-off', app.prop.isPoweredOff);
+    // minutes-of-day helpers (15-min grid, wraps across midnight).
+    app.snapMinute = function (m) {
+      m = Math.round((m || 0) / 15) * 15;
+      return ((m % 1440) + 1440) % 1440;
+    };
+    app.fmtTime = function (m) {
+      m = app.snapMinute(m);
+      var h = Math.floor(m / 60), mm = m % 60;
+      return (h < 10 ? '0' + h : h) + ':' + (mm < 10 ? '0' + mm : mm);
+    };
+    // Refresh interval in whole minutes, wrapping within 1..60 (60 + up -> 1, 1 + down -> 60).
+    app.snapRefresh = function (m) {
+      m = Math.round(m);
+      if (isNaN(m)) m = 1;
+      return ((m - 1) % 60 + 60) % 60 + 1;   // wrap into 1..60
+    };
+    app.fmtRefresh = function (m) { return app.snapRefresh(m) + 'm'; };
+    // Brightness level wrapping within 1..3 (High + up -> Low, Low + down -> High).
+    app.snapBrightness = function (l) {
+      l = Math.round(l);
+      if (isNaN(l)) l = 3;
+      return ((l - 1) % 3 + 3) % 3 + 1;   // wrap into 1..3
+    };
+    app.BRIGHTNESS_NAMES = { 1: 'Low', 2: 'Med', 3: 'High' };
+
+    // Press-and-hold auto-repeat for the steppers: one step immediately, then accelerate after a
+    // short delay so a large adjustment isn't dozens of taps. Any pointer/leave/up ends it.
+    app.stopHold = function () {
+      if (app._holdTimer) { clearTimeout(app._holdTimer); app._holdTimer = null; }
+      if (app._holdRepeat) { clearInterval(app._holdRepeat); app._holdRepeat = null; }
+    };
+    app.startHold = function (fn) {
+      app.stopHold();
+      fn();  // immediate first step
+      app._holdTimer = setTimeout(function () {
+        app._holdRepeat = setInterval(fn, 120);
+      }, 350);
     };
 
-    app.buildBrightnessMenu = function () {
-      if (app._menuOutsideClick) { document.removeEventListener('click', app._menuOutsideClick); app._menuOutsideClick = null; }
-      app.prop.brightnessMenuOpen = false;
-      var menu = document.createElement('div');
-      menu.className = 'brightness-menu';
-      menu.onclick = function (e) { e.stopPropagation(); };
-      var label = document.createElement('div');
-      label.className = 'brightness-menu-label';
-      app.refs.brightnessLabel = label;
-      // The slider sits over a drawn track + coloured fill so a bar below the dot shows the level.
-      var sliderWrap = document.createElement('div');
-      sliderWrap.className = 'brightness-slider-wrap';
-      var track = document.createElement('div');
-      track.className = 'brightness-track';
-      var fill = document.createElement('div');
-      fill.className = 'brightness-fill';
-      app.refs.brightnessFill = fill;
-      var slider = document.createElement('input');
-      slider.type = 'range';
-      slider.min = '1'; slider.max = '3'; slider.step = '1';
-      slider.className = 'brightness-slider';
-      slider.oninput = function () {
-        app.prop.brightness = parseInt(slider.value, 10);
-        app.updateBrightnessButton();
-        app.updateBrightnessLabel();
-        app.updateBrightnessFill();
+    // A ghost chevron that runs `step` on press + hold-to-repeat, then swallows the trailing click so
+    // it isn't double-counted. Keyboard (Enter/Space) and synthetic .click() fire click with no
+    // preceding press, so that path steps once — keeping the control keyboard-accessible. Shared by the
+    // time steppers and the refresh stepper. `areaClass` places it in the menu grid via grid-area.
+    app.buildStepButton = function (glyph, step, label, areaClass) {
+      var b = app.buildIconButton({ icon: glyph, outlined: true, extraClass: 'iconButton--ghost schedule-step ' + areaClass });
+      b.setAttribute('aria-label', label);
+      var pointerStepped = false;
+      b.addEventListener('mousedown', function () { pointerStepped = true; app.startHold(step); });
+      b.addEventListener('touchstart', function (e) { e.preventDefault(); pointerStepped = true; app.startHold(step); }, { passive: false });
+      ['mouseup', 'mouseleave', 'touchend', 'touchcancel'].forEach(function (ev) {
+        b.addEventListener(ev, app.stopHold);
+      });
+      b.onclick = function (e) {
+        e.preventDefault();
+        if (pointerStepped) { pointerStepped = false; return; }
+        step();
       };
-      slider.onchange = function () { app.commitBrightness(parseInt(slider.value, 10)); };
-      app.refs.brightnessSlider = slider;
-      sliderWrap.appendChild(track);
-      sliderWrap.appendChild(fill);
-      sliderWrap.appendChild(slider);
-      app.refs.brightnessSliderWrap = sliderWrap;
-      var powerBtn = app.buildIconButton({
+      return b;
+    };
+
+    // A ±15-min stepper (top to bottom): day icon, up chevron, HH:MM (medium), down chevron.
+    // `which` is 'wake'|'sleep'.
+    app.buildTimeStepper = function (which) {
+      var isWake = which === 'wake';
+      var col = document.createElement('div');
+      col.className = 'schedule-stepper';
+
+      var dayIcon = document.createElement('span');
+      dayIcon.className = 'schedule-dayicon material-symbols-outlined ' + (isWake ? 'ga-wsun' : 'ga-ssun');
+      dayIcon.textContent = isWake ? app.ICONS.sun : app.ICONS.moon;
+      dayIcon.setAttribute('aria-hidden', 'true');
+      dayIcon.title = isWake ? 'Wake-up time' : 'Sleep time';
+
+      // Step by ±15, enforcing wake < sleep (>=15 min apart) with no wrap: wake clamps to
+      // [00:00, sleep-15] and sleep to [wake+15, 23:45]. A no-op at the bound (so hold-repeat stops).
+      var bump = function (delta) {
+        return function () {
+          if (isWake) {
+            var nw = Math.max(0, Math.min(app.prop.wakeMinute + delta, app.prop.sleepMinute - 15));
+            if (nw !== app.prop.wakeMinute) app.commitSchedule(nw, app.prop.sleepMinute);
+          } else {
+            var ns = Math.min(1425, Math.max(app.prop.sleepMinute + delta, app.prop.wakeMinute + 15));
+            if (ns !== app.prop.sleepMinute) app.commitSchedule(app.prop.wakeMinute, ns);
+          }
+        };
+      };
+      var mkStep = function (glyph, delta, label, areaClass) {
+        return app.buildStepButton(glyph, bump(delta), label + ' ' + which + ' time by 15 minutes', areaClass);
+      };
+
+      var time = document.createElement('div');
+      time.className = 'schedule-time ' + (isWake ? 'ga-wtime' : 'ga-stime');
+      app.refs[isWake ? 'scheduleWakeTime' : 'scheduleSleepTime'] = time;
+
+      var up = mkStep(app.ICONS.chevronUp, 15, 'Increase', isWake ? 'ga-wup' : 'ga-sup');
+      var down = mkStep(app.ICONS.chevronDown, -15, 'Decrease', isWake ? 'ga-wdown' : 'ga-sdown');
+      app.refs[isWake ? 'scheduleWakeUp' : 'scheduleSleepUp'] = up;
+      app.refs[isWake ? 'scheduleWakeDown' : 'scheduleSleepDown'] = down;
+
+      col.appendChild(dayIcon);   // icon on top
+      col.appendChild(up);
+      col.appendChild(time);
+      col.appendChild(down);
+      return col;
+    };
+
+    // The re-check-interval stepper (3rd column): refresh icon, up chevron, "Nm", down chevron. Unlike
+    // the time steppers it WRAPS (snapRefresh) within 1..60, so neither chevron ever disables.
+    app.buildRefreshStepper = function () {
+      var col = document.createElement('div');
+      col.className = 'schedule-stepper';
+
+      var icon = document.createElement('span');
+      icon.className = 'schedule-dayicon ga-rsun material-symbols-outlined';
+      icon.textContent = app.ICONS.refresh;
+      icon.setAttribute('aria-hidden', 'true');
+      icon.title = 'Config refresh interval';
+
+      var bump = function (delta) {
+        return function () { app.commitRefresh(app.prop.refreshMinute + delta); };
+      };
+
+      var time = document.createElement('div');
+      time.className = 'schedule-time ga-rtime';
+      app.refs.scheduleRefreshTime = time;
+
+      var up = app.buildStepButton(app.ICONS.chevronUp, bump(1), 'Increase refresh interval by 1 minute', 'ga-rup');
+      var down = app.buildStepButton(app.ICONS.chevronDown, bump(-1), 'Decrease refresh interval by 1 minute', 'ga-rdown');
+
+      col.appendChild(icon);   // icon on top
+      col.appendChild(up);
+      col.appendChild(time);
+      col.appendChild(down);
+      return col;
+    };
+
+    // The brightness stepper (4th column): a level icon on top, up chevron, "Low/Med/High", down
+    // chevron. Like refresh it WRAPS (snapBrightness) within the 3 levels. Disabled while powered off.
+    app.buildBrightnessStepper = function () {
+      var col = document.createElement('div');
+      col.className = 'schedule-stepper';
+
+      var icon = document.createElement('span');
+      icon.className = 'schedule-dayicon ga-bsun material-symbols-outlined';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.title = 'Brightness';
+      app.refs.scheduleBrightnessIcon = icon;   // glyph reflects the level (set in updateScheduleMenu)
+
+      var bump = function (delta) {
+        return function () { app.commitBrightness(app.prop.brightness + delta); };
+      };
+
+      var value = document.createElement('div');
+      value.className = 'schedule-time ga-btime';
+      app.refs.scheduleBrightnessValue = value;
+
+      var up = app.buildStepButton(app.ICONS.chevronUp, bump(1), 'Increase brightness', 'ga-bup');
+      var down = app.buildStepButton(app.ICONS.chevronDown, bump(-1), 'Decrease brightness', 'ga-bdown');
+      app.refs.scheduleBrightnessUp = up;
+      app.refs.scheduleBrightnessDown = down;
+
+      col.appendChild(icon);   // icon on top
+      col.appendChild(up);
+      col.appendChild(value);
+      col.appendChild(down);
+      return col;
+    };
+
+    // A thin vertical rule for the steppers grid. Each needs its own grid-area (dv1/dv2/dv3) — several
+    // elements can't share one. Occupies only the up/value/down rows, so it centres on the stepper
+    // group (not the icon row above).
+    app.buildScheduleDivider = function (areaClass) {
+      var d = document.createElement('span');
+      d.className = 'schedule-divider ' + areaClass;
+      d.setAttribute('aria-hidden', 'true');
+      return d;
+    };
+
+    // The power toggle (last column): a single ghost power button, master on/off gate. Centred on the
+    // stepper group (spans the up/value/down rows, not the icon row).
+    app.buildPowerToggle = function () {
+      var btn = app.buildIconButton({
         icon: app.ICONS.power,
         outlined: true,
-        extraClass: 'brightness-menu-power',
+        extraClass: 'iconButton--ghost schedule-power ga-pwr',
         onClick: app.togglePower
       });
-      app.refs.menuPowerButton = powerBtn;
-      menu.appendChild(label);
-      menu.appendChild(sliderWrap);
-      menu.appendChild(powerBtn);
-      app.refs.brightnessMenu = menu;
-      app.updateBrightnessMenu();
+      app.refs.schedulePowerButton = btn;
+      return btn;
+    };
+
+    app.buildScheduleMenu = function () {
+      if (app._scheduleOutsideClick) { document.removeEventListener('click', app._scheduleOutsideClick); app._scheduleOutsideClick = null; }
+      app.prop.scheduleMenuOpen = false;
+      var menu = document.createElement('div');
+      menu.className = 'schedule-menu';
+      menu.onclick = function (e) { e.stopPropagation(); };
+
+      var steppers = document.createElement('div');
+      steppers.className = 'schedule-steppers';
+      var arrow = document.createElement('span');
+      arrow.className = 'schedule-arrow material-symbols-outlined';
+      arrow.textContent = app.ICONS.arrowRight;
+      arrow.setAttribute('aria-hidden', 'true');
+
+      // Layout: wake → sleep | refresh | brightness | power, with a thin rule before each of the last
+      // three controls.
+      steppers.appendChild(app.buildTimeStepper('wake'));
+      steppers.appendChild(arrow);
+      steppers.appendChild(app.buildTimeStepper('sleep'));
+      steppers.appendChild(app.buildScheduleDivider('ga-dv1'));
+      steppers.appendChild(app.buildRefreshStepper());
+      steppers.appendChild(app.buildScheduleDivider('ga-dv2'));
+      steppers.appendChild(app.buildBrightnessStepper());
+      steppers.appendChild(app.buildScheduleDivider('ga-dv3'));
+      steppers.appendChild(app.buildPowerToggle());
+
+      menu.appendChild(steppers);
+      app.refs.scheduleMenu = menu;
+      app.updateScheduleMenu();
       return menu;
     };
-    app.updateBrightnessLabel = function () {
-      if (!app.refs.brightnessLabel) return;
-      var names = { 1: 'Low', 2: 'Med', 3: 'High' };
-      app.refs.brightnessLabel.textContent = app.prop.isPoweredOff ? 'Off' : (names[app.prop.brightness] || 'High');
-    };
-    // Grow the coloured fill up to the dot's centre: half a thumb + a fraction of the travel. The
-    // 9px (half of the 18px thumb) and 102px (120px track − 18px thumb) match .brightness-slider* CSS.
-    app.updateBrightnessFill = function () {
-      if (!app.refs.brightnessFill) return;
-      var level = app.prop.brightness || 3;
-      if (level < 1) level = 1;
-      if (level > 3) level = 3;
-      var frac = (level - 1) / 2;
-      app.refs.brightnessFill.style.height = 'calc(9px + ' + frac + ' * 102px)';
-    };
-    app.updateBrightnessMenu = function () {
-      if (app.refs.brightnessSlider) {
-        app.refs.brightnessSlider.value = String(app.prop.brightness || 3);
-        app.refs.brightnessSlider.disabled = app.prop.isPoweredOff;
+    app.updateScheduleMenu = function () {
+      var w = app.prop.wakeMinute, s = app.prop.sleepMinute;
+      if (app.refs.scheduleWakeTime) app.refs.scheduleWakeTime.textContent = app.fmtTime(w);
+      if (app.refs.scheduleSleepTime) app.refs.scheduleSleepTime.textContent = app.fmtTime(s);
+      if (app.refs.scheduleRefreshTime) app.refs.scheduleRefreshTime.textContent = app.fmtRefresh(app.prop.refreshMinute);
+      // Enforce wake < sleep (>=15 min apart): grey out the chevron that would break the order or
+      // run off the day.
+      if (app.refs.scheduleWakeUp) app.refs.scheduleWakeUp.disabled = w >= s - 15;
+      if (app.refs.scheduleWakeDown) app.refs.scheduleWakeDown.disabled = w <= 0;
+      if (app.refs.scheduleSleepUp) app.refs.scheduleSleepUp.disabled = s >= 1425;
+      if (app.refs.scheduleSleepDown) app.refs.scheduleSleepDown.disabled = s <= w + 15;
+
+      // Brightness: value + level-reflecting icon; chevrons disabled while the panel is off (no effect).
+      var lvl = app.prop.brightness || 3;
+      var glyphs = { 1: app.ICONS.brightnessLow, 2: app.ICONS.brightnessMed, 3: app.ICONS.brightnessHigh };
+      var off = app.prop.isPoweredOff;
+      if (app.refs.scheduleBrightnessValue) app.refs.scheduleBrightnessValue.textContent = app.BRIGHTNESS_NAMES[lvl] || 'High';
+      if (app.refs.scheduleBrightnessIcon) app.refs.scheduleBrightnessIcon.textContent = glyphs[lvl] || app.ICONS.brightnessHigh;
+      if (app.refs.scheduleBrightnessUp) app.refs.scheduleBrightnessUp.disabled = off;
+      if (app.refs.scheduleBrightnessDown) app.refs.scheduleBrightnessDown.disabled = off;
+
+      // Power toggle: dim/greyed when off; disabled while a power write is in flight.
+      if (app.refs.schedulePowerButton) {
+        app.refs.schedulePowerButton.disabled = app.prop.isPowerBusy;
+        app.refs.schedulePowerButton.classList.toggle('powered-off', off);
+        app.refs.schedulePowerButton.title = off ? 'Turn on' : 'Turn off';
       }
-      if (app.refs.brightnessSliderWrap) {
-        app.refs.brightnessSliderWrap.classList.toggle('powered-off', app.prop.isPoweredOff);
-      }
-      if (app.refs.menuPowerButton) {
-        app.refs.menuPowerButton.disabled = app.prop.isPowerBusy;
-        app.refs.menuPowerButton.classList.toggle('powered-off', app.prop.isPoweredOff);
-      }
-      app.updateBrightnessFill();
-      app.updateBrightnessLabel();
-      app.updateBrightnessButton();
     };
 
     app.buildCatIcons = function () {
@@ -803,8 +1035,8 @@
         loadingDiv.className = 'sk-pulse';
         moduleDiv.appendChild(loadingDiv);
       } else {
-        moduleDiv.appendChild(app.buildBrightnessButton());
-        moduleDiv.appendChild(app.buildBrightnessMenu());
+        moduleDiv.appendChild(app.buildScheduleButton());
+        moduleDiv.appendChild(app.buildScheduleMenu());
         moduleDiv.appendChild(app.buildTopPanel());
         moduleDiv.appendChild(app.buildBrowseButton());
         moduleDiv.appendChild(app.buildBrowsePanel());

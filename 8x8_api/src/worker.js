@@ -12,9 +12,9 @@
  * Routes (path-agnostic, like the Lambda behind API Gateway):
  *   GET  (no query)      -> the raw stored config string (the device's "current ref" check)
  *   GET  ?icon=<name>    -> that icon's JSON (404 if missing)
- *   GET  ?current=esp    -> compact device payload (text/plain): <mA>\n<n>\n<delays>\n<hex frames>
- *   GET  ?current=<any>  -> { ...icon, poweredOff, brightness } JSON (mirror + web app)
- *   POST {brightness|power|iconRef} -> update live state (same precedence as the Lambda)
+ *   GET  ?current=esp    -> compact device payload (text/plain): <mA>\n<wakeMin>,<sleepMin>,<powerOn>,<refreshMin>\n<tz>\n<n>\n<delays>\n<hex frames>
+ *   GET  ?current=<any>  -> { ...icon, poweredOff, brightness, wakeMinute, sleepMinute, refreshMinute } JSON (mirror + web app)
+ *   POST {brightness|power|iconRef|wakeMinute/sleepMinute/refreshMinute} -> update live state (same precedence as the Lambda)
  *
  * MIT Licensed.
  */
@@ -25,6 +25,14 @@ const CONFIG_PROP = 'iconRef';
 const ESP_FRAME_CAP = 120;                              // max frames sent to the device (firmware MAX_FRAMES)
 const BRIGHTNESS_LEVELS = { 1: 40, 2: 100, 3: 200 };    // level -> max milliamps at 5V
 const DEFAULT_BRIGHTNESS_LEVEL = 3;
+const DEFAULT_WAKE_MIN = 480;                           // panel on at 08:00 (minutes of day, device-local tz — enforced on-device)
+const DEFAULT_SLEEP_MIN = 1320;                         // panel off at 22:00
+const DEFAULT_REFRESH_MIN = 1;                          // how often the device re-checks the config/icon ref (minutes, 1..60)
+// POSIX TZ rule the device applies to its NTP clock so the wake/sleep window is evaluated in local
+// wall-clock time (DST handled on-device). Default = America/New_York; stored per-install in config
+// and delivered in the device payload, so changing zones needs no reflash. Must match the firmware
+// DEVICE_TZ fallback.
+const DEFAULT_TZ = 'EST5EDT,M3.2.0,M11.1.0';
 
 // ---- pure helpers (ported verbatim from 8x8_lambda/index.js) --------------------------------
 
@@ -42,6 +50,80 @@ const resolveBrightnessLevel = (storedRef) => {
 const levelToMilliamps = (level) => {
   const mA = BRIGHTNESS_LEVELS[level];
   return mA == null ? BRIGHTNESS_LEVELS[DEFAULT_BRIGHTNESS_LEVEL] : mA;
+};
+
+// Daily on/off window (minutes of day 0..1439, 15-min grid, interpreted in the device's local tz). The
+// matrix is lit between wakeMinute and sleepMinute and dark otherwise; defaults 08:00..22:00 when
+// absent/malformed. Values are snapped to the nearest 15 min and clamped to 00:00..23:45.
+const clampMinute = (m) => {
+  let n = parseInt(m, 10);
+  if (isNaN(n)) return null;
+  n = Math.round(n / 15) * 15;
+  return Math.min(1425, Math.max(0, n));
+};
+
+// Device re-check interval in whole minutes. The UI wraps 60 -> 1, but any out-of-range value here is
+// simply clamped into 1..60. Returns null for a missing/non-numeric value (caller keeps the current).
+const clampRefresh = (m) => {
+  let n = parseInt(m, 10);
+  if (isNaN(n)) return null;
+  return Math.min(60, Math.max(1, n));
+};
+
+// A POSIX TZ string: letters/digits and the few punctuation chars TZ rules use. Rejects anything with
+// a newline (it shares a line in... no — it's its own payload line, but keep it newline-free anyway)
+// or odd characters, and caps the length. Returns the trimmed string or null if it doesn't look valid.
+const TZ_RE = /^[A-Za-z0-9+:,.\/_ -]{1,48}$/;
+const sanitizeTz = (tz) => {
+  if (typeof tz !== 'string') return null;
+  const t = tz.trim();
+  return TZ_RE.test(t) ? t : null;
+};
+
+const resolveTimezone = (storedRef) => {
+  if (storedRef != null) {
+    try {
+      const parsed = JSON.parse(storedRef);
+      const tz = parsed ? sanitizeTz(parsed.timezone) : null;
+      if (tz) return tz;
+    } catch (e) { /* bare name or malformed -> default */ }
+  }
+  return DEFAULT_TZ;
+};
+
+const resolveSchedule = (storedRef) => {
+  let wakeMinute = DEFAULT_WAKE_MIN;
+  let sleepMinute = DEFAULT_SLEEP_MIN;
+  let refreshMinute = DEFAULT_REFRESH_MIN;
+  if (storedRef != null) {
+    try {
+      const parsed = JSON.parse(storedRef);
+      if (parsed) {
+        const w = clampMinute(parsed.wakeMinute);
+        const s = clampMinute(parsed.sleepMinute);
+        const r = clampRefresh(parsed.refreshMinute);
+        if (w != null) wakeMinute = w;
+        if (s != null) sleepMinute = s;
+        if (r != null) refreshMinute = r;
+      }
+    } catch (e) { /* bare name or malformed -> defaults */ }
+  }
+  return { wakeMinute, sleepMinute, refreshMinute };
+};
+
+// Enforce wake < sleep (>=15 min apart, no overnight window). `preferSleep` picks which value yields
+// when they collide: keep sleep + pull wake down (caller changed sleep), else keep wake + push sleep
+// up. Inputs are already snapped/clamped to the 15-min grid in 00:00..23:45.
+const orderSchedule = (wake, sleep, preferSleep) => {
+  if (wake < sleep) return { wakeMinute: wake, sleepMinute: sleep };
+  if (preferSleep) {
+    wake = Math.max(0, sleep - 15);
+    if (wake >= sleep) sleep = Math.min(1425, wake + 15);   // sleep was 00:00 -> nudge sleep up
+  } else {
+    sleep = Math.min(1425, wake + 15);
+    if (sleep <= wake) wake = Math.max(0, sleep - 15);       // wake was 23:45 -> nudge wake down
+  }
+  return { wakeMinute: wake, sleepMinute: sleep };
 };
 
 const floatToByteHex = (c) => {
@@ -68,8 +150,13 @@ const frameToHex = (frame) => {
   return tokens.join(' ');
 };
 
-// Icon -> "<maxMilliamps>\n<n>\n<delaysCSV>\n<frame0 hex>\n<frame1 hex>..." (truncated to the cap).
-const toEspPayload = (icon, maxMilliamps) => {
+// Icon -> "<maxMilliamps>\n<wakeMinute>,<sleepMinute>,<powerOn>,<refreshMinute>\n<tz>\n<n>\n<delaysCSV>\n<frame0 hex>..."
+// (frames truncated to the cap). wake/sleep are minutes of day (0..1439), interpreted in the device's
+// local timezone <tz> (a POSIX TZ rule the device applies to its clock). The device lights the panel
+// only when powered on AND inside the wake/sleep window (checked locally against its NTP clock); power
+// is the master gate, so when off it stays dark. `powerOn` is 1 (on) or 0 (off). `tz` is on its own
+// line because a POSIX TZ rule contains commas.
+const toEspPayload = (icon, maxMilliamps, schedule, poweredOff, timezone) => {
   const icons = (icon && icon.body && icon.body.icons) || [];
   const delays = (icon && icon.body && icon.body.delays) || [];
   const n = Math.min(icons.length, ESP_FRAME_CAP);
@@ -79,7 +166,11 @@ const toEspPayload = (icon, maxMilliamps) => {
     frames.push(frameToHex(icons[f]));
     outDelays.push((delays[f] != null && delays[f] > 0) ? delays[f] : 100);
   }
-  return `${maxMilliamps}\n${n}\n${outDelays.join(',')}\n${frames.join('\n')}`;
+  const sched = schedule || { wakeMinute: DEFAULT_WAKE_MIN, sleepMinute: DEFAULT_SLEEP_MIN, refreshMinute: DEFAULT_REFRESH_MIN };
+  const refreshMin = sched.refreshMinute != null ? sched.refreshMinute : DEFAULT_REFRESH_MIN;
+  const tz = (typeof timezone === 'string' && timezone) ? timezone : DEFAULT_TZ;
+  const powerOn = poweredOff ? 0 : 1;
+  return `${maxMilliamps}\n${sched.wakeMinute},${sched.sleepMinute},${powerOn},${refreshMin}\n${tz}\n${n}\n${outDelays.join(',')}\n${frames.join('\n')}`;
 };
 
 const resolveIconRefName = (iconRef) => {
@@ -148,7 +239,7 @@ async function handlePost(request, env) {
     const stored = await getConfigValue(env);
     const name = resolveIconRefName(stored);
     const off = isPoweredOff(stored);
-    await updateDisplayedIcon(env, JSON.stringify({ power: off ? 'off' : 'on', iconRef: name, brightness: level }));
+    await updateDisplayedIcon(env, JSON.stringify({ power: off ? 'off' : 'on', iconRef: name, brightness: level, ...resolveSchedule(stored), timezone: resolveTimezone(stored) }));
     return json({ ok: true });
   }
 
@@ -156,15 +247,47 @@ async function handlePost(request, env) {
   if (requestBody && requestBody.power === 'off') {
     const stored = await getConfigValue(env);
     const name = resolveIconRefName(stored);
-    await updateDisplayedIcon(env, JSON.stringify({ power: 'off', iconRef: name, brightness: resolveBrightnessLevel(stored) }));
+    await updateDisplayedIcon(env, JSON.stringify({ power: 'off', iconRef: name, brightness: resolveBrightnessLevel(stored), ...resolveSchedule(stored), timezone: resolveTimezone(stored) }));
     return json({ ok: true });
   }
   if (requestBody && requestBody.power === 'on') {
     const stored = await getConfigValue(env);
     const name = resolveIconRefName(stored);
     if (name != null) {
-      await updateDisplayedIcon(env, JSON.stringify({ power: 'on', iconRef: name, brightness: resolveBrightnessLevel(stored) }));
+      await updateDisplayedIcon(env, JSON.stringify({ power: 'on', iconRef: name, brightness: resolveBrightnessLevel(stored), ...resolveSchedule(stored), timezone: resolveTimezone(stored) }));
     }
+    return json({ ok: true });
+  }
+
+  // Remote on/off schedule (wakeMinute/sleepMinute) + re-check interval (refreshMinute). Any subset may
+  // be present; the others keep their current value. Keeps power + icon + brightness + timezone.
+  if (requestBody && (requestBody.wakeMinute != null || requestBody.sleepMinute != null || requestBody.refreshMinute != null)) {
+    const stored = await getConfigValue(env);
+    const current = resolveSchedule(stored);
+    const w = clampMinute(requestBody.wakeMinute);
+    const s = clampMinute(requestBody.sleepMinute);
+    const r = clampRefresh(requestBody.refreshMinute);
+    const schedule = orderSchedule(
+      w != null ? w : current.wakeMinute,
+      s != null ? s : current.sleepMinute,
+      s != null && w == null   // which field the caller changed drives which one yields
+    );
+    const refreshMinute = r != null ? r : current.refreshMinute;
+    const name = resolveIconRefName(stored);
+    const off = isPoweredOff(stored);
+    await updateDisplayedIcon(env, JSON.stringify({ power: off ? 'off' : 'on', iconRef: name, brightness: resolveBrightnessLevel(stored), ...schedule, refreshMinute, timezone: resolveTimezone(stored) }));
+    return json({ ok: true });
+  }
+
+  // Device timezone (POSIX TZ rule, e.g. "EST5EDT,M3.2.0,M11.1.0"). Keep power + icon + brightness +
+  // schedule; the device applies it to its clock so the wake/sleep window is evaluated in local time.
+  if (requestBody && requestBody.timezone != null) {
+    const tz = sanitizeTz(requestBody.timezone);
+    if (tz == null) return json({ message: 'Invalid timezone.' }, 400);
+    const stored = await getConfigValue(env);
+    const name = resolveIconRefName(stored);
+    const off = isPoweredOff(stored);
+    await updateDisplayedIcon(env, JSON.stringify({ power: off ? 'off' : 'on', iconRef: name, brightness: resolveBrightnessLevel(stored), ...resolveSchedule(stored), timezone: tz }));
     return json({ ok: true });
   }
 
@@ -181,7 +304,7 @@ async function handlePost(request, env) {
   // Keep the current power state + brightness: pushing a new image while off must not switch it on.
   const currentStored = await getConfigValue(env);
   const currentlyOff = isPoweredOff(currentStored);
-  await updateDisplayedIcon(env, JSON.stringify({ power: currentlyOff ? 'off' : 'on', iconRef: refName, brightness: resolveBrightnessLevel(currentStored) }));
+  await updateDisplayedIcon(env, JSON.stringify({ power: currentlyOff ? 'off' : 'on', iconRef: refName, brightness: resolveBrightnessLevel(currentStored), ...resolveSchedule(currentStored), timezone: resolveTimezone(currentStored) }));
   return json({ ok: true });
 }
 
@@ -199,16 +322,18 @@ async function handleGet(request, env) {
     const off = isPoweredOff(storedRef);
     const name = resolveIconRefName(storedRef);
     const level = resolveBrightnessLevel(storedRef);
+    const schedule = resolveSchedule(storedRef);
+    const timezone = resolveTimezone(storedRef);
     const iconItem = name != null ? await getIcon(env, name) : null;
 
     if (qs.get('current') === 'esp') {
       const mA = levelToMilliamps(level);
-      if (off) return text(toEspPayload(OFF_ICON, mA));
+      if (off) return text(toEspPayload(OFF_ICON, mA, schedule, true, timezone));
       if (iconItem == null) return json({ message: `Current icon not found: ${name}` }, 404);
-      return text(toEspPayload(iconItem, mA));
+      return text(toEspPayload(iconItem, mA, schedule, false, timezone));
     }
     const icon = iconItem != null ? iconItem : OFF_ICON;
-    return json({ ...icon, poweredOff: off, brightness: level });
+    return json({ ...icon, poweredOff: off, brightness: level, wakeMinute: schedule.wakeMinute, sleepMinute: schedule.sleepMinute, refreshMinute: schedule.refreshMinute, timezone });
   }
 
   // No query: the raw stored config string (the device's current-ref check).
@@ -235,5 +360,6 @@ export default {
 // Exported for unit tests (not used by the Worker runtime).
 export const _internals = {
   toEspPayload, frameToHex, pixelToHex, resolveBrightnessLevel, levelToMilliamps,
-  resolveIconRefName, isPoweredOff, OFF_ICON, ESP_FRAME_CAP
+  resolveIconRefName, isPoweredOff, resolveSchedule, orderSchedule, clampRefresh, resolveTimezone, sanitizeTz,
+  OFF_ICON, ESP_FRAME_CAP, DEFAULT_TZ
 };

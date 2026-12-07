@@ -68,6 +68,15 @@ test('power/brightness -> POST with correct bodies', async () => {
   assert.deepEqual(JSON.parse(calls.at(-1).init.body), { brightness: 2 });
 });
 
+test('setSchedule -> POST /api/schedule { wakeMinute, sleepMinute, refreshMinute }', async () => {
+  const { api, calls } = loadAdapter();
+  await api.setSchedule(480, 1320, 30);
+  const c = calls.at(-1);
+  assert.equal(c.url, '/api/schedule');
+  assert.equal(c.init.method, 'POST');
+  assert.deepEqual(JSON.parse(c.init.body), { wakeMinute: 480, sleepMinute: 1320, refreshMinute: 30 });
+});
+
 test('non-ok response rejects with the body text', async () => {
   const calls = [];
   const sandbox = { console, document: { getElementById: () => ({}) }, Response,

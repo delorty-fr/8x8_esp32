@@ -34,7 +34,10 @@
     var state = {
       currentName: 'pizza',
       poweredOff: false,
-      brightness: 3
+      brightness: 3,
+      wakeMinute: 480,   // 08:00
+      sleepMinute: 1320, // 22:00
+      refreshMinute: 1   // re-check interval (minutes)
     };
     function iconByName(name) {
       for (var i = 0; i < catalog.length; i++) if (catalog[i].name === name) return catalog[i];
@@ -65,13 +68,24 @@
       getCurrentIcon: function () {
         return delay(latency).then(function () {
           var icon = iconByName(state.currentName);
-          return Object.assign({}, icon, { poweredOff: state.poweredOff, brightness: state.brightness });
+          return Object.assign({}, icon, {
+            poweredOff: state.poweredOff, brightness: state.brightness,
+            wakeMinute: state.wakeMinute, sleepMinute: state.sleepMinute,
+            refreshMinute: state.refreshMinute
+          });
         });
       },
       setIcon: function (name) { return delay(latency).then(function () { state.currentName = name; state.poweredOff = false; return {}; }); },
       powerOff: function () { return delay(latency).then(function () { state.poweredOff = true; return {}; }); },
       powerOn: function () { return delay(latency).then(function () { state.poweredOff = false; return {}; }); },
-      setBrightness: function (level) { return delay(latency).then(function () { state.brightness = level; return {}; }); }
+      setBrightness: function (level) { return delay(latency).then(function () { state.brightness = level; return {}; }); },
+      setSchedule: function (wakeMinute, sleepMinute, refreshMinute) {
+        return delay(latency).then(function () {
+          state.wakeMinute = wakeMinute; state.sleepMinute = sleepMinute;
+          if (refreshMinute != null) state.refreshMinute = refreshMinute;
+          return {};
+        });
+      }
     };
   }
 

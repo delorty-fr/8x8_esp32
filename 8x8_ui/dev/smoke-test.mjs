@@ -109,26 +109,68 @@ const app = window.ESP8x8.createApp(window.document.getElementById('root'), api,
   check('current icon updated after set', app.prop.currentIcon.name === selName);
   check('selection cleared after set', app.prop.selectedIcon == null && !q('.iconPreview.selected'));
 
-  // 6. brightness + power via the popup.
-  q('.brightness-action').click();
+  // 6. settings popup: wake/sleep + refresh + brightness + power all live here now.
+  check('settings menu seeded from current icon', app.prop.wakeMinute === 480 && app.prop.sleepMinute === 1320);
+  q('.schedule-action').click();
   await sleep(5);
-  check('brightness menu opens', q('.brightness-menu').classList.contains('open'));
-  const slider = q('.brightness-slider');
-  slider.value = '1';
-  slider.oninput();
-  slider.onchange();
-  await until(() => app.prop.brightness === 1 && !app.prop.isBrightnessBusy, 'brightness committed');
-  check('brightness committed to level 1', app.prop.brightness === 1);
+  check('settings menu opens', q('.schedule-menu').classList.contains('open'));
+  check('times render HH:MM', q('.ga-wtime').textContent === '08:00' && q('.ga-stime').textContent === '22:00');
 
-  q('.brightness-menu-power').click();
+  // Wake down -15 (down ×1): 08:00 -> 07:45. The commit is debounced; the display updates immediately.
+  q('.ga-wdown').click();
+  check('wake steps down 15m -> 07:45', app.prop.wakeMinute === 465 && q('.ga-wtime').textContent === '07:45');
+
+  // Sleep up +15 (up ×2): 22:00 -> 22:30.
+  q('.ga-sup').click();
+  q('.ga-sup').click();
+  check('sleep steps up 30m -> 22:30', app.prop.sleepMinute === 1350 && q('.ga-stime').textContent === '22:30');
+
+  // Ordering constraint: wake can't reach/pass sleep. Put them adjacent (wake = sleep-15).
+  app.commitSchedule(app.prop.sleepMinute - 15, app.prop.sleepMinute);
+  check('wake up chevron disabled at sleep-15', q('.ga-wup').disabled === true);
+  check('sleep down chevron disabled at wake+15', q('.ga-sdown').disabled === true);
+  var beforeWake = app.prop.wakeMinute;
+  q('.ga-wup').click();  // disabled -> no-op
+  check('wake cannot pass sleep', app.prop.wakeMinute === beforeWake);
+  // day-end bound: sleep can't exceed 23:45.
+  app.commitSchedule(app.prop.wakeMinute, 1425);
+  check('sleep up chevron disabled at 23:45', q('.ga-sup').disabled === true);
+
+  // 8. refresh-interval stepper (3rd column, divided off). Starts at 1m, steps by 1m, wraps 1<->60.
+  check('refresh seeded at 1m', app.prop.refreshMinute === 1 && q('.ga-rtime').textContent === '1m');
+  q('.ga-rup').click();
+  check('refresh up +1 -> 2m', app.prop.refreshMinute === 2 && q('.ga-rtime').textContent === '2m');
+  q('.ga-rdown').click();
+  q('.ga-rdown').click();   // 2 -> 1 -> wrap to 60
+  check('refresh down wraps 1 -> 60m', app.prop.refreshMinute === 60 && q('.ga-rtime').textContent === '60m');
+  q('.ga-rup').click();     // 60 -> wrap to 1
+  check('refresh up wraps 60 -> 1m', app.prop.refreshMinute === 1 && q('.ga-rtime').textContent === '1m');
+  check('refresh chevrons never disable', q('.ga-rup').disabled === false && q('.ga-rdown').disabled === false);
+
+  // 9. brightness stepper (4th column): seeded High(3), steps Low/Med/High, wraps 1<->3.
+  check('brightness seeded High', app.prop.brightness === 3 && q('.ga-btime').textContent === 'High');
+  q('.ga-bdown').click();
+  check('brightness down -> Med', app.prop.brightness === 2 && q('.ga-btime').textContent === 'Med');
+  q('.ga-bdown').click();
+  check('brightness down -> Low', app.prop.brightness === 1 && q('.ga-btime').textContent === 'Low');
+  q('.ga-bdown').click();   // Low -> wrap to High
+  check('brightness down wraps Low -> High', app.prop.brightness === 3 && q('.ga-btime').textContent === 'High');
+  q('.ga-bup').click();     // High -> wrap to Low
+  check('brightness up wraps High -> Low', app.prop.brightness === 1 && q('.ga-btime').textContent === 'Low');
+
+  // 10. power toggle (last column): off dims the preview + disables the brightness chevrons; on restores.
+  q('.schedule-power').click();
   await until(() => app.prop.isPoweredOff === true, 'power off');
   check('power off reflected', app.prop.isPoweredOff && !!q('.currentIconPreview.poweredOff'));
-  check('slider disabled while off', q('.brightness-slider').disabled === true);
-
-  q('.brightness-menu-power').click();
+  check('power button shows off state', q('.schedule-power').classList.contains('powered-off'));
+  check('brightness chevrons disabled while off', q('.ga-bup').disabled === true && q('.ga-bdown').disabled === true);
+  q('.schedule-power').click();
   await until(() => app.prop.isPoweredOff === false, 'power on');
   check('power on restores lit preview', !app.prop.isPoweredOff && !q('.currentIconPreview.poweredOff'));
 
+  await sleep(600);  // let the debounced setSchedule/setBrightness writes flush to the mock before teardown
+  check('refresh persisted to backend', app.prop.refreshMinute === 1);
+  check('brightness persisted to backend', app.prop.brightness === 1);
   app.destroy();
   const failed = results.filter((r) => !r.ok);
   console.log('\n' + (results.length - failed.length) + '/' + results.length + ' checks passed');

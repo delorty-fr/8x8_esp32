@@ -28,40 +28,32 @@
   margin: 12px;
 }
 
-/* Brightness/power trigger — top-right, shifted 24px in from the corner; opens the menu below it. */
-.brightness-action {
+/* Settings trigger — the only top-right button (schedule + refresh + brightness + power live in its
+   popup). Opens the menu below it. */
+.schedule-action {
   position: absolute;
   right: 0;
   top: 0;
-  margin: 36px;   /* 12px base + 24px inward shift (left & top) */
+  margin: 36px;   /* 12px base + 24px inward shift */
   z-index: 10;
 }
-
-/* Dimmed while the panel is off, to signal the "off" state. */
-.brightness-action.powered-off {
-  opacity: 0.45;
-}
-
-/* Popup panel below the trigger: vertical slider + power toggle. Hidden until `.open`.
-   Centered horizontally on the trigger icon: the trigger's center sits 34px from the panel's
-   right edge (12px margin + 22px half of the 44px button), so right:34px + translateX(50%) aligns
-   the menu's center to it. */
-.brightness-menu {
+/* Popup below the trigger. Right-aligned to the trigger's right edge (36px from the viewport edge) and
+   growing leftward, so the wide multi-column panel never overflows the window; it also caps its width
+   to the viewport and scrolls horizontally if a very narrow screen can't fit every column. */
+.schedule-menu {
   position: absolute;
-  top: 88px;          /* just below the trigger: 36px margin + 44px button + 8px gap */
-  right: 58px;        /* trigger center from the right edge: 36px margin + 22px half-button */
-  transform: translateX(50%);
+  top: 88px;
+  right: 36px;
+  max-width: calc(100vw - 40px);
+  overflow-x: auto;
   z-index: 11;
   display: none;
   flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 16px 12px;
+  gap: 10px;
+  padding: 16px;
   border-radius: 16px;
   background: white;
   color: #222;
-  /* Same layered shadow as the search bar on focus (down-right), plus a faint top-left shadow +
-     hairline so the panel's top/left edges stay visible against the white background. */
   box-shadow:
     0 0 0 1px rgba(0, 0, 0, 0.05),
     -2px -2px 6px rgba(0, 0, 0, 0.06),
@@ -72,91 +64,131 @@
     41.8px 41.8px 33.4px rgba(0, 0, 0, 0.05),
     100px 100px 80px rgba(0, 0, 0, 0.07);
 }
-.brightness-menu.open {
+.schedule-menu.open {
   display: flex;
 }
-.brightness-menu-label {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  opacity: 0.7;
+
+/* The settings row: two time steppers (wake | → | sleep), then divided-off refresh, brightness, and a
+   power toggle. A 4-row × 9-col grid: day/level icon on top, then up / value / down, with the centre
+   arrow in the VALUE row so it lands on the numbers independent of glyph metrics. Cols 4/6/8 (`dv1/2/3`)
+   are thin vertical rules; the power toggle (`pwr`) is the last col. Each .schedule-stepper is
+   display:contents and its children drop into the named areas via .ga-* classes. */
+.schedule-steppers {
+  display: grid;
+  grid-template-columns: auto auto auto auto auto auto auto auto auto;
+  grid-template-areas:
+    "wsun  .     ssun  .   rsun  .   bsun  .   ."
+    "wup   .     sup   dv1 rup   dv2 bup   dv3 pwr"
+    "wtime arrow stime dv1 rtime dv2 btime dv3 pwr"
+    "wdown .     sdown dv1 rdown dv2 bdown dv3 pwr";
+  align-items: center;
+  justify-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+.schedule-stepper { display: contents; }
+.ga-wsun  { grid-area: wsun; }   .ga-ssun  { grid-area: ssun; }
+.ga-wup   { grid-area: wup; }     .ga-sup   { grid-area: sup; }
+.ga-wtime { grid-area: wtime; }   .ga-stime { grid-area: stime; }
+.ga-wdown { grid-area: wdown; }   .ga-sdown { grid-area: sdown; }
+.ga-rsun  { grid-area: rsun; }    .ga-bsun  { grid-area: bsun; }
+.ga-rup   { grid-area: rup; }     .ga-bup   { grid-area: bup; }
+.ga-rtime { grid-area: rtime; }   .ga-btime { grid-area: btime; }
+.ga-rdown { grid-area: rdown; }   .ga-bdown { grid-area: bdown; }
+.ga-dv1   { grid-area: dv1; }
+.ga-dv2   { grid-area: dv2; }
+.ga-dv3   { grid-area: dv3; }
+.ga-pwr   { grid-area: pwr; }
+
+/* Thin, short vertical bar between controls. It occupies only the up/value/down rows (not the icon
+   row), so it centres on the stepper group rather than the whole column. */
+.schedule-divider {
+  width: 1px;
+  height: 72px;
+  margin: 0 4px;
+  background: #e2e2e2;
+}
+/* Power toggle: green when on, dim grey when off; centred on the stepper group (spans the value rows,
+   not the icon row above). Two-class selector to beat the equally-specific .iconButton--ghost base. */
+.iconButton--ghost.schedule-power {
+  color: var(--color-main-solid);
+}
+.iconButton--ghost.schedule-power.powered-off {
+  color: #9a9a9a;
+  opacity: 0.6;
 }
 
-/* Fully custom vertical slider. We don't recolour the native track (its pseudo-element can't be
-   split into a fill cross-browser, especially in vertical writing-mode); instead we stack our own
-   grey track + a coloured fill behind the input, and the input only draws the round thumb (the dot)
-   on a transparent track. The fill rises from the bottom up to the dot, so its height reads as the
-   current level. 120px track / 18px thumb — keep in sync with app.js updateBrightnessFill (9/102). */
-.brightness-slider-wrap {
-  position: relative;
-  width: 8px;
-  height: 120px;
-}
-.brightness-slider-wrap.powered-off {
-  opacity: 0.4;
-}
-.brightness-track {
-  position: absolute;
-  inset: 0;
-  background: #e0e0e0;     /* the track, light grey */
-  border-radius: 999px;
-}
-.brightness-fill {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: var(--color-main);
-  border-radius: 999px;
-  transition: height 0.12s ease;
-}
-.brightness-slider {
-  appearance: none;
-  -webkit-appearance: none;
-  writing-mode: vertical-lr;
-  direction: rtl;
-  position: absolute;
-  inset: 0;
-  width: 8px;
-  height: 120px;
-  margin: 0;
-  background: transparent;
-  cursor: pointer;
-}
-.brightness-slider-wrap.powered-off .brightness-slider {
+/* The labels/values/arrow are non-interactive text, so show the default arrow cursor instead of the
+   text I-beam on hover. (The chevrons + power are buttons and keep their own pointer cursor.) */
+.schedule-dayicon,
+.schedule-arrow,
+.schedule-time {
   cursor: default;
 }
-/* Transparent track pseudo-elements so our drawn track + fill show through. */
-.brightness-slider::-webkit-slider-runnable-track {
-  background: transparent;
-  border-radius: 999px;
+.schedule-dayicon {
+  font-size: 18px;
+  color: var(--color-main-solid);
+  font-variation-settings: "FILL" 1, "wght" 500, "GRAD" 0, "opsz" 20;
 }
-.brightness-slider::-moz-range-track {
-  background: transparent;
-  border-radius: 999px;
+.schedule-arrow {
+  grid-area: arrow;
+  font-size: 22px;
+  color: #c4c4c4;
+  font-variation-settings: "FILL" 0, "wght" 500, "GRAD" 0, "opsz" 24;
 }
-/* Coloured round thumb. */
-.brightness-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--color-main-solid);
-  border: 2px solid #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+.schedule-time {
+  /* A short, flex-centred box so the number sits close to — and exactly between — the chevrons. */
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  font-size: 24px;
+  font-weight: 500;                 /* medium */
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  color: #1a1a1a;
+  min-width: 4.6ch;                 /* 'HH:MM' never shifts width as digits change */
 }
-.brightness-slider::-moz-range-thumb {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--color-main-solid);
-  border: 2px solid #fff;
+/* The refresh value is short ('Nm'), so reserving the full 'HH:MM' width left a wide, mostly-empty
+   box: the number floated in the middle, far from the divider, while the time fills its box right up
+   to it — making the divider look off-centre. Size this box to its own widest value ('60m') so it's
+   as compact as the time is full and sits the same distance from the divider. */
+.schedule-time.ga-rtime {
+  min-width: 3.2ch;
+}
+/* The brightness value is a word ('Low'/'Med'/'High'), not a time. Size the box to its widest word so
+   it stays compact (same reasoning as the refresh box above) and doesn't shift as the level changes. */
+.schedule-time.ga-btime {
+  min-width: 3.6ch;
 }
 
-/* Power toggle inside the panel; dimmed when the panel is off. */
-.brightness-menu-power.powered-off {
-  opacity: 0.45;
+/* Ghost icon button: transparent until hover, grey glyph that greens on hover with a faint circle.
+   Shared by the settings-menu chevrons and the power toggle. (Overrides the circular .iconButton base,
+   which is defined later/equal in this file — hence the double-class qualifier.) */
+.iconButton.iconButton--ghost {
+  width: 36px;
+  height: 36px;
+  background: transparent;
+  color: #6b6b6b;
+  font-size: 26px;
+  font-variation-settings: "FILL" 1, "wght" 600, "GRAD" 0, "opsz" 24;
+}
+.iconButton.iconButton--ghost:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--color-main-solid);
+}
+.iconButton.iconButton--ghost:active {
+  transform: scale(0.88);
+}
+.iconButton.iconButton--ghost:focus-visible {
+  outline: 2px solid var(--color-main-solid);
+  outline-offset: 2px;
+}
+/* Chevron-only nudge: shift the arrow glyph down 1px within the button. */
+.iconButton.schedule-step {
+  padding-top: 2px;
+  padding-bottom: 0;
 }
 
 .top-panel {
@@ -550,9 +582,9 @@
 
   .iconPreviewPage { gap: 8px; padding: 8px; }
 
-  /* Keep the brightness popup on-screen (don't let it overflow the right edge). */
-  .brightness-action { margin: 20px; }
-  .brightness-menu { top: 72px; right: 20px; transform: none; }
+  /* Settings trigger/popup pinned nearer the edge on small screens (popup already caps to viewport). */
+  .schedule-action { margin: 20px; }
+  .schedule-menu { top: 72px; right: 20px; }
 
   /* ---- Mobile main page: just the current/selected image, centered, + a Browse pill ----
      The search, categories, and icon grid move off this page into the browse overlay below. */

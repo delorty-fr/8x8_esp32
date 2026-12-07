@@ -12,6 +12,7 @@ import { onRequestGet as current } from '../functions/api/current.js';
 import { onRequestPost as setIcon } from '../functions/api/set.js';
 import { onRequestPost as power } from '../functions/api/power.js';
 import { onRequestPost as brightness } from '../functions/api/brightness.js';
+import { onRequestPost as schedule } from '../functions/api/schedule.js';
 
 // Minimal `icons` table DDL — mirrors 8x8_icons/schema.sql (the live catalog schema). Inlined so the
 // test is self-contained (no cross-repo file read). Indexes are perf-only and irrelevant to the unit
@@ -167,5 +168,25 @@ test('POST /api/brightness clamps to 1..3', async () => {
     const ok = await brightness({ request: req('https://x/api/brightness', { method: 'POST', body: JSON.stringify({ brightness: 2 }) }), env: env() });
     assert.equal(ok.status, 200);
     assert.deepEqual(JSON.parse(calls[0].init.body), { brightness: 2 });
+  });
+});
+
+test('POST /api/schedule validates window 0..1439 + refresh 1..60 and forwards the subset', async () => {
+  await withFetchStub(async (calls) => {
+    const bad = await schedule({ request: req('https://x/api/schedule', { method: 'POST', body: JSON.stringify({ wakeMinute: 1440, sleepMinute: 1320 }) }), env: env() });
+    assert.equal(bad.status, 400);
+    const badRefresh = await schedule({ request: req('https://x/api/schedule', { method: 'POST', body: JSON.stringify({ refreshMinute: 61 }) }), env: env() });
+    assert.equal(badRefresh.status, 400);
+    const none = await schedule({ request: req('https://x/api/schedule', { method: 'POST', body: '{}' }), env: env() });
+    assert.equal(none.status, 400);
+    assert.equal(calls.length, 0);
+    const ok = await schedule({ request: req('https://x/api/schedule', { method: 'POST', body: JSON.stringify({ wakeMinute: 480, sleepMinute: 1320, refreshMinute: 30 }) }), env: env() });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(JSON.parse(calls[0].init.body), { wakeMinute: 480, sleepMinute: 1320, refreshMinute: 30 });
+    assert.equal(calls[0].init.headers['X-Api-Key'], 'secret-key');
+    // refresh-only write forwards just that field
+    const refreshOnly = await schedule({ request: req('https://x/api/schedule', { method: 'POST', body: JSON.stringify({ refreshMinute: 5 }) }), env: env() });
+    assert.equal(refreshOnly.status, 200);
+    assert.deepEqual(JSON.parse(calls[1].init.body), { refreshMinute: 5 });
   });
 });

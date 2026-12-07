@@ -4,9 +4,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import worker from '../src/worker.js';
+import worker, { _internals } from '../src/worker.js';
 
 const KEY = 'testkey';
+const TZ = _internals.DEFAULT_TZ;   // America/New_York POSIX rule, the default device timezone
 
 // ---- D1 shim over node:sqlite ----
 function makeD1(db) {
@@ -81,31 +82,37 @@ test('GET ?icon=<name> -> icon JSON; missing -> 404', async () => {
   assert.equal(miss.status, 404);
 });
 
-test('GET ?current=1 -> icon JSON + poweredOff + brightness', async () => {
+test('GET ?current=1 -> icon JSON + poweredOff + brightness + schedule', async () => {
   const env = freshEnv('mona', 2);
   const r = await call(env, 'GET', 'https://w/?current=1');
   const out = JSON.parse(await r.text());
   assert.equal(out.name, 'mona');
   assert.equal(out.poweredOff, false);
   assert.equal(out.brightness, 2);
+  assert.equal(out.wakeMinute, 480);              // defaults (08:00) when config has no schedule
+  assert.equal(out.sleepMinute, 1320);            // 22:00
+  assert.equal(out.refreshMinute, 1);             // default re-check interval (1 min)
+  assert.equal(out.timezone, TZ);                 // default timezone when config has none
 });
 
-test('GET ?current=esp -> header lines + 64-token frames', async () => {
+test('GET ?current=esp -> header lines (incl. schedule + tz) + 64-token frames', async () => {
   const env = freshEnv('mona', 3);
   const r = await call(env, 'GET', 'https://w/?current=esp');
   assert.equal(r.headers.get('Content-Type'), 'text/plain; charset=utf-8');
   const lines = (await r.text()).split('\n');
   assert.equal(lines[0], '200');                 // brightness 3 -> 200 mA
-  assert.equal(lines[1], '2');                    // mona has 2 frames
-  assert.equal(lines[2], '250,250');              // delays
-  assert.equal(lines.length, 3 + 2);              // 3 header lines + 2 frame lines
-  assert.equal(lines[3].split(' ').length, 64);   // 64 tokens per frame
+  assert.equal(lines[1], '480,1320,1,1');         // schedule (default wake,sleep mins) + power on + refresh 1m
+  assert.equal(lines[2], TZ);                     // timezone (own line: contains commas)
+  assert.equal(lines[3], '2');                    // mona has 2 frames
+  assert.equal(lines[4], '250,250');              // delays
+  assert.equal(lines.length, 5 + 2);              // 5 header lines + 2 frame lines
+  assert.equal(lines[5].split(' ').length, 64);   // 64 tokens per frame
 });
 
 test('device payload applies the serpentine (even-row reversal)', async () => {
   const env = freshEnv('ser', 3);
   const r = await call(env, 'GET', 'https://w/?current=esp');
-  const frameLine = (await r.text()).split('\n')[3];
+  const frameLine = (await r.text()).split('\n')[5];
   const tokens = frameLine.split(' ');
   assert.deepEqual(tokens.slice(0, 8),
     ['0000ff', '000000', '000000', '000000', '000000', '000000', '000000', 'ff0000']);
@@ -124,8 +131,10 @@ test('power off -> blank single-frame payload; current=1 still names the icon', 
   await call(env, 'POST', 'https://w/', { power: 'off' });
   const esp = (await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n');
   assert.equal(esp[0], '100');                    // brightness 2 preserved
-  assert.equal(esp[1], '1');                       // OFF_ICON = 1 frame
-  assert.ok(esp[3].split(' ').every((t) => t === '000000'));  // all off
+  assert.equal(esp[1], '480,1320,0,1');            // schedule (mins) + powerOn=0 (master off) + refresh 1m
+  assert.equal(esp[2], TZ);                        // timezone preserved
+  assert.equal(esp[3], '1');                       // OFF_ICON = 1 frame
+  assert.ok(esp[5].split(' ').every((t) => t === '000000'));  // all off
   const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
   assert.equal(cur.poweredOff, true);
   assert.equal(cur.name, 'ser');                   // real icon still named (shown dimmed in UI)
@@ -145,4 +154,102 @@ test('POST set: validates existence (404) and length (400); preserves power stat
   assert.equal(cfg.iconRef, 'ser');
   assert.equal(cfg.power, 'off');                  // stayed off
   assert.equal(cfg.brightness, 3);
+});
+
+test('POST schedule: sets wake/sleep mins, snaps to 15 + clamps, reflected in current=1 + esp', async () => {
+  const env = freshEnv('mona', 3);
+  assert.equal((await call(env, 'POST', 'https://w/', { wakeMinute: 390, sleepMinute: 1305 })).status, 200);
+  const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.wakeMinute, 390);               // 06:30
+  assert.equal(cur.sleepMinute, 1305);             // 21:45
+  assert.equal((await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n')[1], '390,1305,1,1');
+  // non-15 value snaps to nearest 15; out-of-range clamps; a missing field keeps the current value
+  await call(env, 'POST', 'https://w/', { wakeMinute: 97 });     // -> 90 (01:30)
+  await call(env, 'POST', 'https://w/', { sleepMinute: 99999 }); // -> clamp 1425 (23:45)
+  const cur2 = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur2.wakeMinute, 90);
+  assert.equal(cur2.sleepMinute, 1425);
+});
+
+test('schedule enforces wake < sleep (no overnight window)', async () => {
+  const env = freshEnv('mona', 3);
+  // start valid, then push sleep down to/below wake -> wake yields (pulled below sleep)
+  await call(env, 'POST', 'https://w/', { wakeMinute: 600, sleepMinute: 1200 });  // 10:00, 20:00
+  await call(env, 'POST', 'https://w/', { sleepMinute: 600 });                     // sleep == wake
+  let cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.ok(cur.wakeMinute < cur.sleepMinute, 'wake < sleep preserved');
+  assert.equal(cur.sleepMinute, 600);
+  assert.equal(cur.wakeMinute, 585);                 // pulled to sleep-15
+  // raise wake to/above sleep -> sleep yields (pushed above wake)
+  await call(env, 'POST', 'https://w/', { wakeMinute: 900 });                      // > sleep(600)
+  cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.ok(cur.wakeMinute < cur.sleepMinute);
+  assert.equal(cur.wakeMinute, 900);
+  assert.equal(cur.sleepMinute, 915);                // pushed to wake+15
+});
+
+test('schedule survives brightness / power / icon writes', async () => {
+  const env = freshEnv('mona', 3);
+  await call(env, 'POST', 'https://w/', { wakeMinute: 435, sleepMinute: 1290 });   // 07:15, 21:30
+  await call(env, 'POST', 'https://w/', { brightness: 1 });
+  await call(env, 'POST', 'https://w/', { power: 'off' });
+  await call(env, 'POST', 'https://w/', { power: 'on' });
+  await call(env, 'POST', 'https://w/', { iconRef: 'ser' });
+  const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.wakeMinute, 435);
+  assert.equal(cur.sleepMinute, 1290);
+});
+
+test('POST refreshMinute: clamps 1..60, independent of wake/sleep, reflected in current=1 + esp', async () => {
+  const env = freshEnv('mona', 3);
+  // set it alongside a window, then bump it alone -> window unchanged
+  assert.equal((await call(env, 'POST', 'https://w/', { wakeMinute: 480, sleepMinute: 1320, refreshMinute: 30 })).status, 200);
+  let cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.refreshMinute, 30);
+  assert.equal((await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n')[1], '480,1320,1,30');
+  // refresh-only write keeps the window; out-of-range clamps to 1..60
+  await call(env, 'POST', 'https://w/', { refreshMinute: 999 });
+  cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.refreshMinute, 60);
+  assert.equal(cur.wakeMinute, 480);
+  assert.equal(cur.sleepMinute, 1320);
+  await call(env, 'POST', 'https://w/', { refreshMinute: 0 });   // -> clamp 1
+  cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.refreshMinute, 1);
+});
+
+test('refreshMinute survives brightness / power / window / icon writes', async () => {
+  const env = freshEnv('mona', 3);
+  await call(env, 'POST', 'https://w/', { refreshMinute: 15 });
+  await call(env, 'POST', 'https://w/', { brightness: 1 });
+  await call(env, 'POST', 'https://w/', { power: 'off' });
+  await call(env, 'POST', 'https://w/', { power: 'on' });
+  await call(env, 'POST', 'https://w/', { wakeMinute: 420, sleepMinute: 1200 });
+  await call(env, 'POST', 'https://w/', { iconRef: 'ser' });
+  const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.refreshMinute, 15);
+});
+
+test('POST timezone: validates, stores, reflected in current=1 + esp, rejects garbage', async () => {
+  const env = freshEnv('mona', 3);
+  // invalid (spaces/newlines/odd chars) -> 400, config untouched
+  assert.equal((await call(env, 'POST', 'https://w/', { timezone: 'bad\nzone' })).status, 400);
+  assert.equal((await call(env, 'POST', 'https://w/', { timezone: 'x'.repeat(49) })).status, 400);
+  // valid POSIX rule -> stored
+  assert.equal((await call(env, 'POST', 'https://w/', { timezone: 'PST8PDT,M3.2.0,M11.1.0' })).status, 200);
+  const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.timezone, 'PST8PDT,M3.2.0,M11.1.0');
+  assert.equal((await (await call(env, 'GET', 'https://w/?current=esp')).text()).split('\n')[2], 'PST8PDT,M3.2.0,M11.1.0');
+});
+
+test('timezone survives brightness / power / schedule / icon writes', async () => {
+  const env = freshEnv('mona', 3);
+  await call(env, 'POST', 'https://w/', { timezone: 'CET-1CEST,M3.5.0,M10.5.0/3' });
+  await call(env, 'POST', 'https://w/', { brightness: 2 });
+  await call(env, 'POST', 'https://w/', { power: 'off' });
+  await call(env, 'POST', 'https://w/', { power: 'on' });
+  await call(env, 'POST', 'https://w/', { wakeMinute: 420, sleepMinute: 1200 });
+  await call(env, 'POST', 'https://w/', { iconRef: 'ser' });
+  const cur = JSON.parse(await (await call(env, 'GET', 'https://w/?current=1')).text());
+  assert.equal(cur.timezone, 'CET-1CEST,M3.5.0,M10.5.0/3');
 });
